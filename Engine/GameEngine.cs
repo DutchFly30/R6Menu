@@ -1169,8 +1169,8 @@ public sealed class GameEngine : IDisposable
         }
 
         var (legacyGadgets, projectedGadgets) = settings.UtilityEsp.Enabled && cam.Valid
-            ? ReadWorldGadgets(cam, settings.UtilityEsp, off, seenPawns)
-            : (new List<GadgetRenderSnapshot>(), new List<ProjectedGadget>());
+        ? ReadWorldGadgets(cam, settings.UtilityEsp, off, seenPawns, localTeam)
+        : (new List<GadgetRenderSnapshot>(), new List<ProjectedGadget>());
 
         var playerFrame = new GameFrameSnapshot
         {
@@ -1225,7 +1225,8 @@ public sealed class GameEngine : IDisposable
         in CameraData cam,
         UtilityEspSettings utilitySettings,
         ResolvedOffsets off,
-        HashSet<ulong> playerPawns)
+        HashSet<ulong> playerPawns,
+        int localTeam)
     {
         long now = Environment.TickCount64;
         if (now - _lastGadgetReadMs < 16)
