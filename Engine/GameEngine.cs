@@ -22,6 +22,11 @@ public sealed class GameEngine : IDisposable
     [DllImport("winmm.dll")]
     private static extern uint timeEndPeriod(uint uPeriod);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(nint hProcess, out uint lpExitCode);
+
+    private readonly Dictionary<ulong, (string PlayerName, string OperatorName, int TeamId)> _entityMetaCache = new();
+
     private readonly SettingsManager _settingsManager;
     private readonly ResolvedOffsetTable _offsetTable;
     private readonly HotkeyManager _hotkeyManager;
@@ -204,7 +209,7 @@ public sealed class GameEngine : IDisposable
 
     private async Task PollLoopAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(4));
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(8));
         var fpsWatch = Stopwatch.StartNew();
         int frames = 0;
         double measuredFps = 0.0;
@@ -231,13 +236,16 @@ public sealed class GameEngine : IDisposable
         }
     }
 
+    private bool IsTargetProcessRunning() =>
+        _memory.IsAttached && GetExitCodeProcess(_memory.Handle, out uint code) && code == 259;
+
     private void Tick(double tickFps)
     {
         MenuSettings settings = _settingsManager.CurrentSettings;
         _inputService.Poll(_hotkeyManager, settings.Misc.MenuHotkey);
 
         long now = Environment.TickCount64;
-        if (!_memory.IsAttached || !_memory.IsProcessAlive())
+        if (!IsTargetProcessRunning())
         {
             if (_memory.IsAttached)
             {
@@ -289,11 +297,13 @@ public sealed class GameEngine : IDisposable
             Volatile.Write(ref _cachedCamObj, 0);
             _cachedLocalEnt = 0;
             _cachedLocalPawn = 0;
+            _entityMetaCache.Clear();
         }
         else if (!playerFrame.IsInMatch && _wasInMatch)
         {
             _wasInMatch = false;
             Volatile.Write(ref _cachedCamObj, 0);
+            _entityMetaCache.Clear();
         }
 
         _combat.Update(playerFrame, settings, ScreenWidth, ScreenHeight);
@@ -637,6 +647,25 @@ public sealed class GameEngine : IDisposable
     /// Leest direct op het moment van renderen (op de UI-thread) alleen de 64 bytes van de actieve camera-matrix uit.
     /// Voorkomt dat ESP meebeweegt / achterloopt bij snelle muisbewegingen.
     /// </summary>
+    private (float fx, float fy) ReadCameraFovFromStruct(ulong camObj, ResolvedOffsets? resOff = null)
+    {
+        uint fovXOff = _offsetTable.Get("camera_fov_x", 0x370);
+        uint fovYOff = _offsetTable.Get("camera_fov_y", 0x384);
+
+        if (_memory.Float(camObj + fovXOff) is { } rawFx &&
+            _memory.Float(camObj + fovYOff) is { } rawFy)
+        {
+            float fx = MathF.Abs(rawFx);
+            float fy = MathF.Abs(rawFy);
+            if (fx is >= 0.12f and <= 3.5f && fy is >= 0.12f and <= 3.5f)
+            {
+                return (fx, fy);
+            }
+        }
+
+        return resOff is not null ? GetStableFovTangents(resOff) : GetFastRenderFovTangents();
+    }
+
     public CameraData GetLiveCameraForRender()
     {
         ulong camObj = Volatile.Read(ref _cachedCamObj);
@@ -654,7 +683,7 @@ public sealed class GameEngine : IDisposable
         if (!IsOrthonormalCamera(r, u, f, t))
             return default;
 
-        var (fx, fy) = GetFastRenderFovTangents();
+        var (fx, fy) = ReadCameraFovFromStruct(camObj);
         return new CameraData
         {
             Right = r,
@@ -668,15 +697,6 @@ public sealed class GameEngine : IDisposable
         };
     }
 
-    private ulong ResolveProfileCamObj(ResolvedOffsets resOff)
-    {
-        ulong gp = Root(resOff.GameProfile);
-        if (gp == 0) return 0;
-        ulong p1 = _memory.Ptr(gp + 0x78);
-        ulong p2 = p1 == 0 ? 0 : _memory.Ptr(p1 + 0x0);
-        return p2 == 0 ? 0 : _memory.Ptr(p2 + 0x130);
-    }
-
     private bool TryReadCandidateAt(ulong obj, uint off, string pathLabel, ResolvedOffsets resOff, out CameraData data)
     {
         data = default;
@@ -688,10 +708,10 @@ public sealed class GameEngine : IDisposable
             !IsOrthonormalCamera(r, u, f, t))
             return false;
 
-        var (fx, fy) = GetStableFovTangents(resOff);
+        var (fx, fy) = ReadCameraFovFromStruct(obj, resOff);
         Volatile.Write(ref _cachedCamObj, obj);
         Volatile.Write(ref _cachedCamOff, off);
-        _cachedCamLabel = $"{pathLabel}+0x{off:X} (Stable FOV)";
+        _cachedCamLabel = $"{pathLabel}+0x{off:X}";
 
         data = new CameraData
         {
@@ -742,7 +762,7 @@ public sealed class GameEngine : IDisposable
             return false;
         }
 
-        var (fx, fy) = GetStableFovTangents(resOff);
+        var (fx, fy) = ReadCameraFovFromStruct(camObj, resOff);
         data = new CameraData
         {
             Right = r,
@@ -760,9 +780,10 @@ public sealed class GameEngine : IDisposable
     private bool ScanStructForCamera(ulong obj, string pathLabel, ResolvedOffsets resOff, out CameraData found)
     {
         found = default;
-        uint[] knownCamOffsets = { 0x1C0, 0xD0, 0x1A0, 0x210 };
+        uint primaryOff = _offsetTable.Get("camera_view_right", 0x1C0);
+        uint[] knownCamOffsets = { primaryOff, 0x1C0, 0xD0, 0x1A0, 0x210, 0x140, 0x180 };
 
-        foreach (uint off in knownCamOffsets)
+        foreach (uint off in knownCamOffsets.Distinct())
         {
             if (TryReadCandidateAt(obj, off, pathLabel, resOff, out found))
                 return true;
@@ -790,6 +811,11 @@ public sealed class GameEngine : IDisposable
         ulong cm = Root(resOff.CameraManager);
         if (cm != 0)
         {
+            uint chain1 = _offsetTable.Get("camera_engine_chain1", 0x40);
+            ulong directCam = _memory.Ptr(cm + chain1);
+            if (directCam != 0 && ScanStructForCamera(directCam, $"CamMgr->0x{chain1:X}", resOff, out var directFound))
+                return directFound;
+
             ulong c1 = _memory.Ptr(cm + 0x0);
             ulong c2 = c1 == 0 ? 0 : _memory.Ptr(c1 + 0x0);
             if (c2 != 0)
@@ -804,6 +830,15 @@ public sealed class GameEngine : IDisposable
 
         _cachedCamLabel = "Geen actieve match-camera";
         return default;
+    }
+
+    private ulong ResolveProfileCamObj(ResolvedOffsets resOff)
+    {
+        ulong gp = Root(resOff.GameProfile);
+        if (gp == 0) return 0;
+        ulong p1 = _memory.Ptr(gp + 0x78);
+        ulong p2 = p1 == 0 ? 0 : _memory.Ptr(p1 + 0x0);
+        return p2 == 0 ? 0 : _memory.Ptr(p2 + 0x130);
     }
 
     public static bool WorldToScreen(Vector3 world, in CameraData cam, int screenW, int screenH, out Vector2 screen)
@@ -951,16 +986,21 @@ public sealed class GameEngine : IDisposable
                         return IsValidPos(v) && Vector3.DistanceSquared(v, feet) <= 6.25f ? v : null;
                     }
 
-                    Vector3? bHead = ReadSkelBone(0xF40) ?? ReadSkelBone(0x660);
-                    Vector3? bPelvis = ReadSkelBone(0xFA0);
-                    if (bHead is { } h && bPelvis is { } p && Vector3.Distance(h, p) is >= 0.22f and <= 1.25f)
+                    Vector3? bHead = ReadSkelBone(0xF40) ?? ReadSkelBone(0x660) ?? ReadSkelBone(0x6A0);
+                    Vector3? bPelvis = ReadSkelBone(0xFA0) ?? ReadSkelBone(0x6D0);
+                    Vector3? bFeet = ReadSkelBone(0xFD0) ?? ReadSkelBone(0x6C0) ?? ReadSkelBone(0x700);
+                    if (bFeet is { } fPos)
+                        feet = fPos;
+
+                    if (bHead is { } h)
                     {
                         head = h;
-                        pelvis = p;
-                        neck = ReadSkelBone(0xFC0) ?? Vector3.Lerp(head, pelvis, 0.16f);
+                        pelvis = (bPelvis is { } p && Vector3.Distance(h, p) is >= 0.20f and <= 1.35f)
+                            ? p
+                            : Vector3.Lerp(head, feet, 0.42f);
+                        neck = ReadSkelBone(0xFC0) ?? ReadSkelBone(0x6B0) ?? Vector3.Lerp(head, pelvis, 0.16f);
                         chest = ReadSkelBone(0xF80) ?? Vector3.Lerp(head, pelvis, 0.55f);
                         spine = ReadSkelBone(0xF60) ?? Vector3.Lerp(chest, pelvis, 0.50f);
-                        feet = ReadSkelBone(0xFD0) ?? ReadSkelBone(0x6C0) ?? feet;
                         eyeFront = ReadSkelBone(0x670);
                         weaponGrip = ReadSkelBone(0x6A0);
                         hasRealSkel = true;
@@ -1263,6 +1303,21 @@ public sealed class GameEngine : IDisposable
                 float dist = Vector3.Distance(cam.Translation, pos);
                 if (dist < 0.5f || dist > maxDist) continue;
 
+                uint stateOff = _offsetTable.Get("gadget_state_flags", 0x94);
+                uint fuseOff = _offsetTable.Get("gadget_fuse_remaining", 0xA8);
+                uint teamOff = _offsetTable.Get("gadget_team_id", 0xB4);
+
+                byte stateFlags = _memory.Byte(obj + stateOff) ?? 0x05;
+                bool isArmed = (stateFlags & 0x01) != 0;
+                bool isExpired = (stateFlags & 0x02) != 0;
+                if (isExpired) continue;
+
+                bool isGadgetVisible = !utilitySettings.UtilityVisibility || (stateFlags & 0x04) != 0;
+                float fuseRemaining = _memory.Float(obj + fuseOff) is { } fVal and > 0f and < 30f ? fVal : 0f;
+
+                int gadgetTeam = _memory.Byte(obj + teamOff) ?? -1;
+                bool isEnemyGadget = localTeam == -1 || gadgetTeam == -1 || gadgetTeam != localTeam;
+
                 bool vis = WorldToScreen(pos, cam, ScreenWidth, ScreenHeight, out Vector2 sp);
                 legacyList.Add(new GadgetRenderSnapshot
                 {
@@ -1283,10 +1338,10 @@ public sealed class GameEngine : IDisposable
                         WorldPosition: pos,
                         ScreenPosition: sp,
                         DistanceMeters: dist,
-                        IsEnemy: true,
-                        IsVisible: true,
-                        IsArmed: true,
-                        RemainingFuseSeconds: 0f));
+                        IsEnemy: isEnemyGadget,
+                        IsVisible: isGadgetVisible,
+                        IsArmed: isArmed,
+                        RemainingFuseSeconds: fuseRemaining));
                 }
             }
         }

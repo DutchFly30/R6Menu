@@ -25,6 +25,22 @@ public partial class App : Application
         var mainWindow = new MainWindow();
         MainWindow = mainWindow;
         mainWindow.Show();
+
+        AppManager.GameEngine.MenuToggleRequested += () =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (mainWindow.IsVisible)
+                {
+                    mainWindow.Hide();
+                }
+                else
+                {
+                    mainWindow.Show();
+                    mainWindow.Activate();
+                }
+            });
+        };
     }
 
     protected override void OnExit(ExitEventArgs e)

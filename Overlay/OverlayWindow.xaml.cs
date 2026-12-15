@@ -61,6 +61,11 @@ public partial class OverlayWindow : Window
             dpiY = target.TransformToDevice.M22;
         }
 
+        double newLeft = 0;
+        double newTop = 0;
+        double newWidth = SystemParameters.PrimaryScreenWidth;
+        double newHeight = SystemParameters.PrimaryScreenHeight;
+
         nint targetHwnd = FindGameWindowHandle(windowTitle);
         if (targetHwnd != nint.Zero && NativeOverlayMethods.GetClientRect(targetHwnd, out var rect))
         {
@@ -71,20 +76,24 @@ public partial class OverlayWindow : Window
             double height = (rect.Bottom - rect.Top) / dpiY;
             if (width > 10 && height > 10)
             {
-                Left = topLeft.X / dpiX;
-                Top = topLeft.Y / dpiY;
-                Width = width;
-                Height = height;
-                EnsureTopmost();
-                return;
+                newLeft = topLeft.X / dpiX;
+                newTop = topLeft.Y / dpiY;
+                newWidth = width;
+                newHeight = height;
             }
         }
 
-        Left = 0;
-        Top = 0;
-        Width = SystemParameters.PrimaryScreenWidth;
-        Height = SystemParameters.PrimaryScreenHeight;
-        EnsureTopmost();
+        if (Math.Abs(Left - newLeft) > 0.5 ||
+            Math.Abs(Top - newTop) > 0.5 ||
+            Math.Abs(Width - newWidth) > 0.5 ||
+            Math.Abs(Height - newHeight) > 0.5)
+        {
+            Left = newLeft;
+            Top = newTop;
+            Width = newWidth;
+            Height = newHeight;
+            EnsureTopmost();
+        }
     }
 
     private static nint FindGameWindowHandle(string windowTitle)
@@ -95,13 +104,14 @@ public partial class OverlayWindow : Window
         hwnd = NativeOverlayMethods.FindWindow(null, "Tom Clancy's Rainbow Six Siege");
         if (hwnd != nint.Zero) return hwnd;
 
+        nint foundHandle = nint.Zero;
         var procs = Process.GetProcessesByName("RainbowSix");
         foreach (var p in procs)
         {
             try
             {
-                if (p.MainWindowHandle != nint.Zero)
-                    return p.MainWindowHandle;
+                if (foundHandle == nint.Zero && p.MainWindowHandle != nint.Zero)
+                    foundHandle = p.MainWindowHandle;
             }
             catch
             {
@@ -113,7 +123,7 @@ public partial class OverlayWindow : Window
             }
         }
 
-        return nint.Zero;
+        return foundHandle;
     }
 
     public void RenderSnapshot(

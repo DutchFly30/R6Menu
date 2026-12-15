@@ -16,9 +16,12 @@ public sealed class GadgetEspRenderer
         FontWeights.SemiBold,
         FontStretches.Normal);
 
-    private static readonly Brush ShadowBrush = CreateFrozenBrush(Color.FromArgb(215, 10, 12, 16));
-    private static readonly Brush TagBackgroundBrush = CreateFrozenBrush(Color.FromArgb(175, 14, 16, 22));
-    private static readonly Pen DarkOutlinePen = CreateFrozenPen(Color.FromArgb(220, 8, 10, 14), 2.6, dashed: false);
+    private static readonly Dictionary<uint, SolidColorBrush> BrushCache = new();
+    private static readonly Dictionary<(uint ColorKey, int WidthKey, bool Dashed), Pen> PenCache = new();
+
+    private static readonly Brush ShadowBrush = GetCachedBrush(Color.FromArgb(215, 10, 12, 16));
+    private static readonly Brush TagBackgroundBrush = GetCachedBrush(Color.FromArgb(175, 14, 16, 22));
+    private static readonly Pen DarkOutlinePen = GetCachedPen(Color.FromArgb(220, 8, 10, 14), 2.6, dashed: false);
 
     public void Render(
         DrawingContext dc,
@@ -41,14 +44,24 @@ public sealed class GadgetEspRenderer
 
         foreach (var gadget in snapshot.Gadgets)
         {
+            if (settings.TeamCheck.Enabled)
+            {
+                if (gadget.IsEnemy && !settings.TeamCheck.EnemyFilter) continue;
+                if (!gadget.IsEnemy && !settings.TeamCheck.FriendlyFilter) continue;
+            }
+
             Vector2 sp = gadget.ScreenPosition;
             float dist = gadget.DistanceMeters;
 
-            if (cam.Valid && screenW > 0 && screenH > 0 && gadget.WorldPosition != System.Numerics.Vector3.Zero)
+            if (cam.Valid && screenW > 0 && screenH > 0 && gadget.WorldPosition != Vector3.Zero)
             {
-                dist = System.Numerics.Vector3.Distance(cam.Translation, gadget.WorldPosition);
+                dist = Vector3.Distance(cam.Translation, gadget.WorldPosition);
                 if (dist < 0.5f || dist > utility.UtilityDistance) continue;
                 if (!GameEngine.WorldToScreen(cam, gadget.WorldPosition, screenW, screenH, out sp)) continue;
+            }
+            else if (dist > utility.UtilityDistance)
+            {
+                continue;
             }
 
             ColorSettings colorSetting = GetCategoryColor(gadget.Category, utility);
@@ -58,21 +71,19 @@ public sealed class GadgetEspRenderer
 
             Color primaryColor = Color.FromArgb(effectiveAlpha, colorSetting.R, colorSetting.G, colorSetting.B);
             var primaryBrush = GetCachedBrush(primaryColor);
-            var strokePen = CreateFrozenPen(primaryColor, 1.75 * scale, dashed: !gadget.IsVisible);
+            var strokePen = GetCachedPen(primaryColor, 1.75 * scale, dashed: !gadget.IsVisible);
 
-            // Distance-attenuated reticle radius
             double distanceFactor = Math.Clamp(1.15 - (dist / Math.Max(15.0, utility.UtilityDistance)) * 0.45, 0.65, 1.15);
             double radius = 10.5 * scale * distanceFactor;
             Point center = new(sp.X, sp.Y);
 
             DrawCategoryGlyph(dc, gadget.Category, center, radius, primaryBrush, strokePen, gadget.RemainingFuseSeconds);
 
-            // WallCheck visibility indicator dot when UtilityVisibility is active
             if (utility.UtilityVisibility && settings.WallCheck.Enabled && settings.WallCheck.VisibilityIndicator)
             {
                 Brush visDotBrush = gadget.IsVisible
-                    ? settings.WallCheck.VisibleTargetColor.MediaBrush
-                    : settings.WallCheck.OccludedTargetColor.MediaBrush;
+                    ? GetCachedBrush(settings.WallCheck.VisibleTargetColor.MediaColor)
+                    : GetCachedBrush(settings.WallCheck.OccludedTargetColor.MediaColor);
 
                 dc.DrawEllipse(visDotBrush, DarkOutlinePen, new Point(center.X + radius + 3.0, center.Y - radius), 3.0 * scale, 3.0 * scale);
             }
@@ -102,7 +113,6 @@ public sealed class GadgetEspRenderer
         {
             case UtilityCategory.Grenade:
                 {
-                    // Rotated diamond + inner core
                     var diamond = BuildPolygon(
                         new Point(center.X, center.Y - r),
                         new Point(center.X + r, center.Y),
@@ -122,7 +132,6 @@ public sealed class GadgetEspRenderer
 
             case UtilityCategory.Smoke:
                 {
-                    // Concentric dashed cloud rings
                     dc.DrawEllipse(null, DarkOutlinePen, center, r, r);
                     dc.DrawEllipse(null, pen, center, r, r);
                     dc.DrawEllipse(null, pen, center, r * 0.55, r * 0.55);
@@ -131,7 +140,6 @@ public sealed class GadgetEspRenderer
 
             case UtilityCategory.Flashbang:
                 {
-                    // 4-axis starburst reticle
                     double inner = r * 0.35;
                     dc.DrawLine(DarkOutlinePen, new Point(center.X - r, center.Y), new Point(center.X + r, center.Y));
                     dc.DrawLine(DarkOutlinePen, new Point(center.X, center.Y - r), new Point(center.X, center.Y + r));
@@ -143,7 +151,6 @@ public sealed class GadgetEspRenderer
 
             case UtilityCategory.ExplosiveGadget:
                 {
-                    // Tactical hazard square + X cross
                     double s = r * 0.85;
                     Rect box = new(center.X - s, center.Y - s, s * 2.0, s * 2.0);
                     dc.DrawRectangle(null, DarkOutlinePen, box);
@@ -156,7 +163,6 @@ public sealed class GadgetEspRenderer
             case UtilityCategory.DeployableGadget:
             default:
                 {
-                    // Hexagonal sensor node
                     var hex = BuildPolygon(
                         new Point(center.X, center.Y - r),
                         new Point(center.X + r * 0.87, center.Y - r * 0.5),
@@ -200,7 +206,7 @@ public sealed class GadgetEspRenderer
         string line1 = $"{teamPrefix}{gadget.DisplayName}{fuseSuffix}";
         string line2 = $"{distanceMeters:0.0}m{visSuffix}";
 
-        var titleText = CreateFormattedText(line1, fontSize, accentBrush, pixelsPerDip);
+        var titleText = CreateFormattedText(line1, fontSize, ShadowBrush, pixelsPerDip);
         var metaText = CreateFormattedText(line2, fontSize * 0.86, Brushes.WhiteSmoke, pixelsPerDip);
 
         double width = Math.Max(titleText.Width, metaText.Width) + 10.0;
@@ -213,8 +219,8 @@ public sealed class GadgetEspRenderer
         Point titlePos = new(center.X - (titleText.Width * 0.5), y + 2.0);
         Point metaPos = new(center.X - (metaText.Width * 0.5), y + 2.0 + titleText.Height);
 
-        var titleShadow = CreateFormattedText(line1, fontSize, ShadowBrush, pixelsPerDip);
-        dc.DrawText(titleShadow, new Point(titlePos.X + 1.0, titlePos.Y + 1.0));
+        dc.DrawText(titleText, new Point(titlePos.X + 1.0, titlePos.Y + 1.0));
+        titleText.SetForegroundBrush(accentBrush);
         dc.DrawText(titleText, titlePos);
         dc.DrawText(metaText, metaPos);
     }
@@ -255,33 +261,13 @@ public sealed class GadgetEspRenderer
         return geo;
     }
 
-    private static SolidColorBrush CreateFrozenBrush(Color color)
-    {
-        var brush = new SolidColorBrush(color);
-        brush.Freeze();
-        return brush;
-    }
-
-    private static Pen CreateFrozenPen(Color color, double thickness, bool dashed)
-    {
-        var pen = new Pen(CreateFrozenBrush(color), thickness)
-        {
-            DashStyle = dashed ? DashStyles.Dash : DashStyles.Solid,
-            LineJoin = PenLineJoin.Round
-        };
-        pen.Freeze();
-        return pen;
-    }
-
-    private static readonly Dictionary<uint, SolidColorBrush> BrushCache = new();
-    private static readonly Dictionary<(uint ColorKey, int WidthKey, bool Dashed), Pen> PenCache = new();
-
     private static SolidColorBrush GetCachedBrush(Color color)
     {
         uint key = ((uint)color.A << 24) | ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
         if (!BrushCache.TryGetValue(key, out var brush))
         {
-            brush = CreateFrozenBrush(color);
+            brush = new SolidColorBrush(color);
+            brush.Freeze();
             BrushCache[key] = brush;
         }
         return brush;
@@ -294,7 +280,12 @@ public sealed class GadgetEspRenderer
         var key = (colorKey, widthKey, dashed);
         if (!PenCache.TryGetValue(key, out var pen))
         {
-            pen = CreateFrozenPen(color, thickness, dashed);
+            pen = new Pen(GetCachedBrush(color), thickness)
+            {
+                DashStyle = dashed ? DashStyles.Dash : DashStyles.Solid,
+                LineJoin = PenLineJoin.Round
+            };
+            pen.Freeze();
             PenCache[key] = pen;
         }
         return pen;
