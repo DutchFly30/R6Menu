@@ -42,7 +42,10 @@ public sealed class GadgetEspRenderer
         double scale = Math.Clamp(settings.Misc.InterfaceScaling, 0.75, 2.0);
         double fontSize = Math.Clamp(settings.Esp.EspFontSize, 9.0, 22.0) * scale;
 
-        if (debugMode && !string.IsNullOrWhiteSpace(snapshot.GadgetDebugSummary))
+        bool showDebugHud = (debugMode || (settings.Misc.FpsDisplay && snapshot.Gadgets.Count == 0)) &&
+                            !string.IsNullOrWhiteSpace(snapshot.GadgetDebugSummary);
+
+        if (showDebugHud)
         {
             DrawGadgetDebugHud(dc, snapshot.GadgetDebugSummary, scale, pixelsPerDip);
         }
@@ -130,7 +133,7 @@ public sealed class GadgetEspRenderer
 
         if (settings.Misc.FpsDisplay)
         {
-            DrawTelemetryBadge(dc, snapshot, scale, pixelsPerDip, debugMode);
+            DrawTelemetryBadge(dc, snapshot, scale, pixelsPerDip, debugMode, showDebugHud);
         }
     }
 
@@ -301,12 +304,13 @@ public sealed class GadgetEspRenderer
         RenderFrameSnapshot snapshot,
         double scale,
         double pixelsPerDip,
-        bool debugMode)
+        bool debugMode,
+        bool showDebugHud)
     {
         string mode = snapshot.IsLiveProcessAttached ? "LIVE PROCESS" : "OFFLINE PREVIEW";
         string debugTag = debugMode ? "  |  GADGET DEBUG" : string.Empty;
         string text = $"SiegeThrowback Utility ESP  |  {mode}{debugTag}  |  {snapshot.Gadgets.Count} items  |  {snapshot.EngineTickFps:0} Hz";
-        double topY = debugMode ? 68.0 : 40.0;
+        double topY = showDebugHud ? 68.0 : 40.0;
 
         var formatted = CreateFormattedText(text, 11.5 * scale, Brushes.WhiteSmoke, pixelsPerDip);
         Rect pill = new(16.0, topY, formatted.Width + 16.0, formatted.Height + 8.0);
