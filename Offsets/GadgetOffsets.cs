@@ -12,7 +12,7 @@ public static class GadgetOffsets
         {
             Name = "gadget_manager",
             LegacyValue = 0x51CB788,
-            Signature = "48 8B 0D ? ? ? ? 48 85 C9 74 ? 48 8B 41 ? 48 85 C0",
+            Signature = "48 8B 0D ? ? ? ? 48 85 C9 74 ? 48 8B 41 40 48 85 C0 74 ? 8B 41 48",
             Namespace = GadgetNamespace,
             ExtractionMetadata = "Legacy RVA dump",
             VerificationStatus = VerificationStatus.OutdatedHistorical,

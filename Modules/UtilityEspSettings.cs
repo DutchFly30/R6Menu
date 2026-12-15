@@ -30,6 +30,13 @@ public sealed class UtilityEspSettings : ObservableObject
     public ColorSettings ExplosiveGadgetColor { get; set; } = new("Explosive Gadget Color", 217, 38, 56, 255);
     public ColorSettings DeployableGadgetColor { get; set; } = new("Deployable Gadget Color", 56, 189, 248, 255);
 
+    // Voeg veld en property toe aan UtilityEspSettings:
+    private bool _debugGadgetScanner;
+    public bool DebugGadgetScanner { get => _debugGadgetScanner; set => SetField(ref _debugGadgetScanner, value); }
+
+    // Voeg in ResetToDefaults() toe:
+    DebugGadgetScanner = false;
+
     public void ResetToDefaults()
     {
         Enabled = true;

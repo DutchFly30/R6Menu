@@ -38,6 +38,16 @@ public sealed class PlayerEspRenderer
 			DrawCrosshair(dc, settings.Misc, viewportWidth, viewportHeight, scale);
 		}
 
+		if (frame.IsGameAttached && !string.IsNullOrWhiteSpace(frame.CameraSource))
+		{
+			var camHud = CreateHudText(frame.CameraSource, 11.5 * scale,
+				cam.Valid ? GetCachedBrush(Color.FromRgb(110, 231, 183)) : GetCachedBrush(Color.FromRgb(251, 191, 36)),
+				pixelsPerDip);
+			Rect camPill = new(16.0, 14.0, camHud.Width + 14.0, camHud.Height + 6.0);
+			dc.DrawRoundedRectangle(GetCachedBrush(Color.FromArgb(180, 12, 14, 20)), null, camPill, 4.0, 4.0);
+			dc.DrawText(camHud, new Point(camPill.Left + 7.0, camPill.Top + 3.0));
+		}
+
 		var esp = settings.Esp;
 		if (!esp.Enabled) return;
 

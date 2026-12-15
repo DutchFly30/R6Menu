@@ -23,6 +23,9 @@ public sealed class GadgetEspRenderer
     private static readonly Brush TagBackgroundBrush = GetCachedBrush(Color.FromArgb(175, 14, 16, 22));
     private static readonly Pen DarkOutlinePen = GetCachedPen(Color.FromArgb(220, 8, 10, 14), 2.6, dashed: false);
 
+    private static readonly Color DebugCyanColor = Color.FromRgb(34, 211, 238);
+    private static readonly Color DebugAmberColor = Color.FromRgb(251, 191, 36);
+
     public void Render(
         DrawingContext dc,
         RenderFrameSnapshot snapshot,
@@ -33,10 +36,16 @@ public sealed class GadgetEspRenderer
         CameraData? liveCamera = null)
     {
         var utility = settings.UtilityEsp;
-        if (!utility.Enabled) return;
+        bool debugMode = utility.DebugGadgetScanner;
+        if (!utility.Enabled && !debugMode) return;
 
         double scale = Math.Clamp(settings.Misc.InterfaceScaling, 0.75, 2.0);
         double fontSize = Math.Clamp(settings.Esp.EspFontSize, 9.0, 22.0) * scale;
+
+        if (debugMode && !string.IsNullOrWhiteSpace(snapshot.GadgetDebugSummary))
+        {
+            DrawGadgetDebugHud(dc, snapshot.GadgetDebugSummary, scale, pixelsPerDip);
+        }
 
         CameraData cam = liveCamera is { Valid: true } lc ? lc : default;
         int screenW = (int)Math.Round(viewportWidth);
@@ -44,7 +53,7 @@ public sealed class GadgetEspRenderer
 
         foreach (var gadget in snapshot.Gadgets)
         {
-            if (settings.TeamCheck.Enabled)
+            if (!debugMode && settings.TeamCheck.Enabled)
             {
                 if (gadget.IsEnemy && !settings.TeamCheck.EnemyFilter) continue;
                 if (!gadget.IsEnemy && !settings.TeamCheck.FriendlyFilter) continue;
@@ -56,7 +65,7 @@ public sealed class GadgetEspRenderer
             if (cam.Valid && screenW > 0 && screenH > 0 && gadget.WorldPosition != Vector3.Zero)
             {
                 dist = Vector3.Distance(cam.Translation, gadget.WorldPosition);
-                if (dist < 0.5f || dist > utility.UtilityDistance) continue;
+                if (dist < 0.25f || dist > utility.UtilityDistance) continue;
                 if (!GameEngine.WorldToScreen(cam, gadget.WorldPosition, screenW, screenH, out sp)) continue;
             }
             else if (dist > utility.UtilityDistance)
@@ -64,6 +73,33 @@ public sealed class GadgetEspRenderer
                 continue;
             }
 
+            Point center = new(sp.X, sp.Y);
+
+            if (debugMode)
+            {
+                Color markerColor = gadget.IsKnownGadget || gadget.IsFromGadgetPool
+                    ? DebugCyanColor
+                    : DebugAmberColor;
+
+                var markerBrush = GetCachedBrush(markerColor);
+                var markerPen = GetCachedPen(markerColor, 1.8 * scale, dashed: false);
+                double r = 7.5 * scale;
+
+                var diamond = BuildPolygon(
+                    new Point(center.X, center.Y - r),
+                    new Point(center.X + r, center.Y),
+                    new Point(center.X, center.Y + r),
+                    new Point(center.X - r, center.Y));
+
+                dc.DrawGeometry(null, DarkOutlinePen, diamond);
+                dc.DrawGeometry(null, markerPen, diamond);
+                dc.DrawEllipse(markerBrush, null, center, r * 0.26, r * 0.26);
+
+                DrawDebugCandidateLabel(dc, gadget, center, r, dist, fontSize * 0.88, pixelsPerDip, markerBrush);
+                continue;
+            }
+
+            // Normale Utility ESP rendering
             ColorSettings colorSetting = GetCategoryColor(gadget.Category, utility);
             byte effectiveAlpha = gadget.IsVisible
                 ? colorSetting.A
@@ -75,7 +111,6 @@ public sealed class GadgetEspRenderer
 
             double distanceFactor = Math.Clamp(1.15 - (dist / Math.Max(15.0, utility.UtilityDistance)) * 0.45, 0.65, 1.15);
             double radius = 10.5 * scale * distanceFactor;
-            Point center = new(sp.X, sp.Y);
 
             DrawCategoryGlyph(dc, gadget.Category, center, radius, primaryBrush, strokePen, gadget.RemainingFuseSeconds);
 
@@ -96,8 +131,45 @@ public sealed class GadgetEspRenderer
 
         if (settings.Misc.FpsDisplay)
         {
-            DrawTelemetryBadge(dc, snapshot, scale, pixelsPerDip);
+            DrawTelemetryBadge(dc, snapshot, scale, pixelsPerDip, debugMode);
         }
+    }
+
+    private static void DrawGadgetDebugHud(DrawingContext dc, string summary, double scale, double pixelsPerDip)
+    {
+        var formatted = CreateFormattedText(summary, 11.5 * scale, GetCachedBrush(DebugCyanColor), pixelsPerDip);
+        Rect pill = new(16.0, 40.0, formatted.Width + 14.0, formatted.Height + 6.0);
+        dc.DrawRoundedRectangle(TagBackgroundBrush, null, pill, 4.0, 4.0);
+        dc.DrawText(formatted, new Point(pill.Left + 7.0, pill.Top + 3.0));
+    }
+
+    private static void DrawDebugCandidateLabel(
+        DrawingContext dc,
+        ProjectedGadget gadget,
+        Point center,
+        double radius,
+        float distanceMeters,
+        double fontSize,
+        double pixelsPerDip,
+        Brush accentBrush)
+    {
+        string line1 = $"[{gadget.SourcePoolTag}] {gadget.DisplayName}";
+        string line2 = $"{gadget.PositionChain} | team={gadget.TeamId} | {distanceMeters:0.0}m";
+        string line3 = $"+0x88=0x{gadget.TypeHash:X}  +0x8C=0x{gadget.RawOffset8C:X}  +0x94=0x{gadget.RawOffset94:X}";
+
+        var t1 = CreateFormattedText(line1, fontSize, accentBrush, pixelsPerDip);
+        var t2 = CreateFormattedText(line2, fontSize * 0.90, Brushes.WhiteSmoke, pixelsPerDip);
+        var t3 = CreateFormattedText(line3, fontSize * 0.86, GetCachedBrush(Color.FromRgb(180, 195, 210)), pixelsPerDip);
+
+        double width = Math.Max(t1.Width, Math.Max(t2.Width, t3.Width)) + 12.0;
+        double height = t1.Height + t2.Height + t3.Height + 6.0;
+        double x = center.X - (width * 0.5);
+        double y = center.Y + radius + 5.0;
+
+        dc.DrawRoundedRectangle(TagBackgroundBrush, null, new Rect(x, y, width, height), 3.0, 3.0);
+        dc.DrawText(t1, new Point(center.X - t1.Width * 0.5, y + 2.0));
+        dc.DrawText(t2, new Point(center.X - t2.Width * 0.5, y + 2.0 + t1.Height));
+        dc.DrawText(t3, new Point(center.X - t3.Width * 0.5, y + 2.0 + t1.Height + t2.Height));
     }
 
     private static void DrawCategoryGlyph(

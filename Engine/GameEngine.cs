@@ -74,6 +74,9 @@ public sealed class GameEngine : IDisposable
     private uint _cachedCamOff;
     private float _aspectRatio = 1.7778f;
     private string _cachedCamLabel = "Niet gevonden";
+    private bool _cachedCamIsManager;
+    private string _gadgetDebugSummary = "[GADGET DEBUG] Wachten op scan...";
+    private static readonly uint[] GadgetManagerPoolOffsets = { 0x40, 0x38, 0x48, 0x50, 0x60, 0x70, 0x88 };
     private long _lastCamScanMs;
     private long _lastCamPtrVerifyMs;
 
@@ -188,6 +191,7 @@ public sealed class GameEngine : IDisposable
         _glowAddr = 0;
         _glowBackup = null;
         _fovAddr = 0;
+        _cachedCamIsManager = false;
     }
 
     private ulong Root(uint offset) => offset == 0 ? 0 : _memory.Ptr(_memory.BaseAddress + offset);
@@ -307,7 +311,7 @@ public sealed class GameEngine : IDisposable
         }
 
         _combat.Update(playerFrame, settings, ScreenWidth, ScreenHeight);
-        PublishSnapshot(new RenderFrameSnapshot(projectedGadgets, playerFrame.IsGameAttached, tickFps, DateTime.UtcNow));
+        PublishSnapshot(new RenderFrameSnapshot(projectedGadgets, playerFrame.IsGameAttached, tickFps, DateTime.UtcNow, _gadgetDebugSummary));
     }
 
     private void ResolveAndSyncOffsets()
@@ -697,7 +701,36 @@ public sealed class GameEngine : IDisposable
         };
     }
 
-    private bool TryReadCandidateAt(ulong obj, uint off, string pathLabel, ResolvedOffsets resOff, out CameraData data)
+    private ulong ResolveCameraManagerStruct(ResolvedOffsets resOff, out uint usedRva)
+    {
+        usedRva = 0;
+        uint[] rvas = resOff.CameraManager != 0 && resOff.CameraManager != 0x51B8960u
+            ? new[] { resOff.CameraManager, 0x51B8960u }
+            : new[] { 0x51B8960u };
+
+        uint chain1 = _offsetTable.Get("camera_engine_chain1", 0x40);
+        uint chain2 = _offsetTable.Get("camera_engine_chain2", 0x00);
+
+        foreach (uint rva in rvas)
+        {
+            ulong cm = Root(rva);
+            if (cm == 0) continue;
+
+            ulong p1 = _memory.Ptr(cm + chain1);
+            if (p1 == 0) continue;
+
+            ulong p2 = _memory.Ptr(p1 + chain2);
+            if (p2 != 0)
+            {
+                usedRva = rva;
+                return p2;
+            }
+        }
+
+        return 0;
+    }
+
+    private bool TryReadCandidateAt(ulong obj, uint off, string pathLabel, bool isManagerCam, ResolvedOffsets resOff, out CameraData data)
     {
         data = default;
         if (obj == 0) return false;
@@ -711,7 +744,8 @@ public sealed class GameEngine : IDisposable
         var (fx, fy) = ReadCameraFovFromStruct(obj, resOff);
         Volatile.Write(ref _cachedCamObj, obj);
         Volatile.Write(ref _cachedCamOff, off);
-        _cachedCamLabel = $"{pathLabel}+0x{off:X}";
+        _cachedCamIsManager = isManagerCam;
+        _cachedCamLabel = $"Cam: {pathLabel}+0x{off:X} | FOV: ({fx:F3}, {fy:F3})";
 
         data = new CameraData
         {
@@ -738,9 +772,22 @@ public sealed class GameEngine : IDisposable
         if (now - _lastCamPtrVerifyMs >= 150)
         {
             _lastCamPtrVerifyMs = now;
-            ulong currentGpCam = ResolveProfileCamObj(resOff);
-            if (currentGpCam != 0 && currentGpCam != camObj)
+            ulong liveCmStruct = ResolveCameraManagerStruct(resOff, out _);
+
+            if (_cachedCamIsManager)
             {
+                // Reset NOOIT een geldige CameraManager-pointer op basis van ProfileCam;
+                // controleer alleen of CamMgr->0x40->0x0 nog naar hetzelfde adres wijst.
+                if (liveCmStruct != 0 && liveCmStruct != camObj)
+                {
+                    Volatile.Write(ref _cachedCamObj, 0);
+                    _cachedCamIsManager = false;
+                    return false;
+                }
+            }
+            else if (liveCmStruct != 0)
+            {
+                // Fallback actief -> upgrade direct naar CamMgr->0x40->0x0+0x1C0 zodra beschikbaar
                 Volatile.Write(ref _cachedCamObj, 0);
                 return false;
             }
@@ -749,6 +796,7 @@ public sealed class GameEngine : IDisposable
         if (!_memory.ReadInto(camObj + camOff, _camBuf, 0x40))
         {
             Volatile.Write(ref _cachedCamObj, 0);
+            _cachedCamIsManager = false;
             return false;
         }
 
@@ -759,10 +807,16 @@ public sealed class GameEngine : IDisposable
         if (!IsOrthonormalCamera(r, u, f, t))
         {
             Volatile.Write(ref _cachedCamObj, 0);
+            _cachedCamIsManager = false;
             return false;
         }
 
         var (fx, fy) = ReadCameraFovFromStruct(camObj, resOff);
+        string basePath = _cachedCamLabel.Contains(" | FOV:")
+            ? _cachedCamLabel[.._cachedCamLabel.IndexOf(" | FOV:", StringComparison.Ordinal)]
+            : _cachedCamLabel;
+        _cachedCamLabel = $"{basePath} | FOV: ({fx:F3}, {fy:F3})";
+
         data = new CameraData
         {
             Right = r,
@@ -777,21 +831,6 @@ public sealed class GameEngine : IDisposable
         return true;
     }
 
-    private bool ScanStructForCamera(ulong obj, string pathLabel, ResolvedOffsets resOff, out CameraData found)
-    {
-        found = default;
-        uint primaryOff = _offsetTable.Get("camera_view_right", 0x1C0);
-        uint[] knownCamOffsets = { primaryOff, 0x1C0, 0xD0, 0x1A0, 0x210, 0x140, 0x180 };
-
-        foreach (uint off in knownCamOffsets.Distinct())
-        {
-            if (TryReadCandidateAt(obj, off, pathLabel, resOff, out found))
-                return true;
-        }
-
-        return false;
-    }
-
     private CameraData GetCamera(ResolvedOffsets resOff)
     {
         if (ScreenWidth > 0 && ScreenHeight > 0)
@@ -801,35 +840,56 @@ public sealed class GameEngine : IDisposable
             return cached;
 
         long now = Environment.TickCount64;
-        if (now - _lastCamScanMs < 200) return default;
+        if (now - _lastCamScanMs < 150) return default;
         _lastCamScanMs = now;
 
-        ulong gpCamObj = ResolveProfileCamObj(resOff);
-        if (gpCamObj != 0 && ScanStructForCamera(gpCamObj, "Profile->78->0->130", resOff, out var gpCam))
-            return gpCam;
+        uint primaryOff = _offsetTable.Get("camera_view_right", 0x1C0);
 
-        ulong cm = Root(resOff.CameraManager);
-        if (cm != 0)
+        // 1. Primair: uitsluitend offset +0x1C0 op CamMgr -> 0x40 -> 0x0 (incl. fallback naar 0x51B8960)
+        ulong cmStruct = ResolveCameraManagerStruct(resOff, out uint usedRva);
+        if (cmStruct != 0)
         {
-            uint chain1 = _offsetTable.Get("camera_engine_chain1", 0x40);
-            ulong directCam = _memory.Ptr(cm + chain1);
-            if (directCam != 0 && ScanStructForCamera(directCam, $"CamMgr->0x{chain1:X}", resOff, out var directFound))
-                return directFound;
+            string label = usedRva == 0x51B8960u && resOff.CameraManager != 0x51B8960u
+                ? "CamMgr(0x51B8960)->0x40->0x0"
+                : "CamMgr->0x40->0x0";
 
-            ulong c1 = _memory.Ptr(cm + 0x0);
-            ulong c2 = c1 == 0 ? 0 : _memory.Ptr(c1 + 0x0);
-            if (c2 != 0)
-            {
-                ulong camObj = _memory.Ptr(c2 + 0x20);
-                if (camObj != 0 && ScanStructForCamera(camObj, "CamMgr->0->0->20", resOff, out var cmCam))
-                    return cmCam;
-                if (ScanStructForCamera(c2, "CamMgr->0->0", resOff, out var cmCam2))
-                    return cmCam2;
-            }
+            if (TryReadCandidateAt(cmStruct, primaryOff, label, isManagerCam: true, resOff, out var dx11Cam))
+                return dx11Cam;
+
+            if (primaryOff != 0x1C0u && TryReadCandidateAt(cmStruct, 0x1C0u, label, isManagerCam: true, resOff, out var dx11Fallback))
+                return dx11Fallback;
         }
 
-        _cachedCamLabel = "Geen actieve match-camera";
+        // 2. Secundaire fallbacks pas proberen als CamMgr->0x40->0x0+0x1C0 niet beschikbaar is
+        ulong cm = Root(resOff.CameraManager != 0 ? resOff.CameraManager : 0x51B8960u);
+        if (cm != 0)
+        {
+            ulong directCam = _memory.Ptr(cm + 0x40);
+            if (directCam != 0 && ScanStructForCamera(directCam, "CamMgr->0x40", isManagerCam: false, resOff, out var directFound))
+                return directFound;
+        }
+
+        ulong gpCamObj = ResolveProfileCamObj(resOff);
+        if (gpCamObj != 0 && ScanStructForCamera(gpCamObj, "Profile->0x78->0x0->0x130", isManagerCam: false, resOff, out var gpCam))
+            return gpCam;
+
+        _cachedCamLabel = "Cam: Geen actieve match-camera";
         return default;
+    }
+
+    private bool ScanStructForCamera(ulong obj, string pathLabel, bool isManagerCam, ResolvedOffsets resOff, out CameraData found)
+    {
+        found = default;
+        uint primaryOff = _offsetTable.Get("camera_view_right", 0x1C0);
+        uint[] knownCamOffsets = { primaryOff, 0x1C0, 0xD0, 0x1A0, 0x210, 0x140, 0x180 };
+
+        foreach (uint off in knownCamOffsets.Distinct())
+        {
+            if (TryReadCandidateAt(obj, off, pathLabel, isManagerCam, resOff, out found))
+                return true;
+        }
+
+        return false;
     }
 
     private ulong ResolveProfileCamObj(ResolvedOffsets resOff)
@@ -1168,9 +1228,10 @@ public sealed class GameEngine : IDisposable
             }
         }
 
-        var (legacyGadgets, projectedGadgets) = settings.UtilityEsp.Enabled && cam.Valid
-        ? ReadWorldGadgets(cam, settings.UtilityEsp, off, seenPawns, localTeam)
-        : (new List<GadgetRenderSnapshot>(), new List<ProjectedGadget>());
+        bool scanGadgets = (settings.UtilityEsp.Enabled || settings.UtilityEsp.DebugGadgetScanner) && cam.Valid;
+        var (legacyGadgets, projectedGadgets) = scanGadgets
+            ? ReadWorldGadgets(cam, settings.UtilityEsp, off, seenPawns, localTeam)
+            : (new List<GadgetRenderSnapshot>(), new List<ProjectedGadget>());
 
         var playerFrame = new GameFrameSnapshot
         {
@@ -1222,11 +1283,11 @@ public sealed class GameEngine : IDisposable
     private List<ProjectedGadget> _cachedProjectedGadgets = new();
 
     private (List<GadgetRenderSnapshot> LegacyGadgets, List<ProjectedGadget> ProjectedGadgets) ReadWorldGadgets(
-        in CameraData cam,
-        UtilityEspSettings utilitySettings,
-        ResolvedOffsets off,
-        HashSet<ulong> playerPawns,
-        int localTeam)
+    in CameraData cam,
+    UtilityEspSettings utilitySettings,
+    ResolvedOffsets off,
+    HashSet<ulong> playerPawns,
+    int localTeam)
     {
         long now = Environment.TickCount64;
         if (now - _lastGadgetReadMs < 16)
@@ -1239,22 +1300,48 @@ public sealed class GameEngine : IDisposable
         if (_cachedLocalEnt != 0) seen.Add(_cachedLocalEnt);
         if (_cachedLocalPawn != 0) seen.Add(_cachedLocalPawn);
 
-        var candidateLists = new List<(ulong list, int count)>(4);
+        var candidateLists = new List<(ulong ListPtr, int Count, string PoolName, bool IsGadgetMgrPool)>();
+        var addedListPtrs = new HashSet<ulong>();
 
-        // 1. Primaire GadgetManager-pool
-        ulong gadgetMgr = Root(off.GadgetManager);
-        if (gadgetMgr != 0)
+        void TryAddPool(ulong listPtr, int count, string poolName, bool isGadgetMgrPool)
         {
-            uint gListOff = off.GadgetList != 0 ? off.GadgetList : 0x40u;
-            uint gCountOff = off.GadgetCount != 0 ? off.GadgetCount : 0x48u;
-            ulong gl = _memory.Ptr(gadgetMgr + gListOff);
-            int gc = ReadMaskedCount(gadgetMgr + gCountOff);
-            if (gl != 0 && gc is >= 1 and <= 256)
-                candidateLists.Add((gl, gc));
+            if (listPtr != 0 && count is >= 1 and <= 256 && addedListPtrs.Add(listPtr))
+            {
+                candidateLists.Add((listPtr, count, poolName, isGadgetMgrPool));
+            }
         }
 
-        // 2. NetworkManager gadget-lijst
-        ulong nm = Root(off.NetworkManager);
+        // 1. GadgetManager pools: zowel AOB-RVA als legacy RVA 0x51CB788 over alle lijst-offsets
+        uint[] gmRvas = off.GadgetManager != 0 && off.GadgetManager != 0x51CB788u
+            ? new[] { off.GadgetManager, 0x51CB788u }
+            : new[] { 0x51CB788u };
+
+        foreach (uint gmRva in gmRvas)
+        {
+            ulong gadgetMgr = Root(gmRva);
+            if (gadgetMgr == 0) continue;
+
+            string gmPrefix = gmRva == 0x51CB788u && off.GadgetManager != 0x51CB788u ? "GM_LEG" : "GM";
+
+            foreach (uint listOff in GadgetManagerPoolOffsets)
+            {
+                ulong gl = _memory.Ptr(gadgetMgr + listOff);
+                int gc = ReadMaskedCount(gadgetMgr + listOff + 0x8);
+                TryAddPool(gl, gc, $"{gmPrefix}+0x{listOff:X}", isGadgetMgrPool: true);
+            }
+
+            // Dereference chain: GadgetManager -> 0x0 + 0x40
+            ulong innerMgr = _memory.Ptr(gadgetMgr + 0x0);
+            if (innerMgr != 0)
+            {
+                ulong innerList = _memory.Ptr(innerMgr + 0x40);
+                int innerCount = ReadMaskedCount(innerMgr + 0x48);
+                TryAddPool(innerList, innerCount, $"{gmPrefix}->0x0+0x40", isGadgetMgrPool: true);
+            }
+        }
+
+        // 2. NetworkManager -> 0xF0 -> 0x10
+        ulong nm = Root(off.NetworkManager != 0 ? off.NetworkManager : 0x51B8958u);
         if (nm != 0)
         {
             ulong p1 = _memory.Ptr(nm + 0xF0);
@@ -1263,18 +1350,34 @@ public sealed class GameEngine : IDisposable
             {
                 ulong l = _memory.Ptr(p2 + 0x0);
                 int c = ReadMaskedCount(p2 + 0x8);
-                if (l != 0 && c is >= 1 and <= 256)
-                    candidateLists.Add((l, c));
+                TryAddPool(l, c, "NM->0xF0->0x10", isGadgetMgrPool: false);
             }
+        }
+
+        // 3. Niet-speler objecten in GameManager
+        foreach (var (entList, entCount) in GetAllEntityLists(off))
+        {
+            TryAddPool(entList, entCount, "GameMgr", isGadgetMgrPool: false);
         }
 
         float maxDist = (float)utilitySettings.UtilityDistance;
         uint chain1 = off.GadgetTransformChain1 != 0 ? off.GadgetTransformChain1 : 0x20u;
         uint worldPosOff = off.GadgetWorldPos != 0 ? off.GadgetWorldPos : 0x50u;
+        uint hashOff = off.GadgetTypeHash != 0 ? off.GadgetTypeHash : 0x88u;
+        uint stateOff = _offsetTable.Get("gadget_state_flags", 0x94);
+        uint fuseOff = _offsetTable.Get("gadget_fuse_remaining", 0xA8);
+        uint teamOff = _offsetTable.Get("gadget_team_id", 0xB4);
 
-        foreach (var (gList, count) in candidateLists)
+        int rawCount = 0;
+        int posCount = 0;
+        int espCount = 0;
+        var activePoolTags = new List<string>();
+
+        foreach (var (gList, count, poolName, isGadgetMgrPool) in candidateLists)
         {
             int n = _memory.ReadPtrArray(gList, _gadgetPtrBuf, count);
+            int poolValidCount = 0;
+
             for (int i = 0; i < n; i++)
             {
                 ulong obj = _gadgetPtrBuf[i];
@@ -1283,35 +1386,41 @@ public sealed class GameEngine : IDisposable
                 ulong maybePawn = ResolvePawnFromEntity(obj, off);
                 if (maybePawn != 0 && playerPawns.Contains(maybePawn)) continue;
 
-                // Sla onbekende objecten over zodat random map-props niet als "GADGET" verschijnen
-                var classified = ClassifyGadgetFull(obj, off);
+                rawCount++;
+
+                uint typeHash = (uint)(_memory.Int(obj + hashOff) ?? 0);
+                uint raw8C = (uint)(_memory.Int(obj + 0x8Cu) ?? 0);
+                uint raw94 = (uint)(_memory.Int(obj + stateOff) ?? 0);
+
+                var classified = ClassifyGadgetFull(obj, typeHash, isGadgetMgrPool);
                 if (classified is null) continue;
-                var (cat, utilCat, label) = classified.Value;
+                var (cat, utilCat, label, isKnownGadget) = classified.Value;
 
-                bool allowed = cat switch
+                if (!utilitySettings.DebugGadgetScanner)
                 {
-                    GadgetCategory.Grenade => utilitySettings.GrenadeIndicators,
-                    GadgetCategory.Smoke => utilitySettings.SmokeIndicators,
-                    GadgetCategory.Flashbang => utilitySettings.FlashbangIndicators,
-                    GadgetCategory.Explosive => utilitySettings.ExplosiveGadgetIndicators,
-                    _ => utilitySettings.DeployableGadgetIndicators
-                };
-                if (!allowed) continue;
+                    bool allowed = cat switch
+                    {
+                        GadgetCategory.Grenade => utilitySettings.GrenadeIndicators,
+                        GadgetCategory.Smoke => utilitySettings.SmokeIndicators,
+                        GadgetCategory.Flashbang => utilitySettings.FlashbangIndicators,
+                        GadgetCategory.Explosive => utilitySettings.ExplosiveGadgetIndicators,
+                        _ => utilitySettings.DeployableGadgetIndicators
+                    };
+                    if (!allowed) continue;
+                }
 
-                Vector3 pos = ResolveGadgetPosition(obj, chain1, worldPosOff);
-                if (pos == Vector3.Zero) continue;
+                if (!TryResolveGadgetPosition(obj, chain1, worldPosOff, out Vector3 pos, out string posChain))
+                    continue;
+
+                posCount++;
 
                 float dist = Vector3.Distance(cam.Translation, pos);
-                if (dist < 0.5f || dist > maxDist) continue;
+                if (dist < 0.25f || dist > maxDist) continue;
 
-                uint stateOff = _offsetTable.Get("gadget_state_flags", 0x94);
-                uint fuseOff = _offsetTable.Get("gadget_fuse_remaining", 0xA8);
-                uint teamOff = _offsetTable.Get("gadget_team_id", 0xB4);
-
-                byte stateFlags = _memory.Byte(obj + stateOff) ?? 0x05;
+                byte stateFlags = (byte)(raw94 & 0xFF);
                 bool isArmed = (stateFlags & 0x01) != 0;
                 bool isExpired = (stateFlags & 0x02) != 0;
-                if (isExpired) continue;
+                if (!utilitySettings.DebugGadgetScanner && isExpired) continue;
 
                 bool isGadgetVisible = !utilitySettings.UtilityVisibility || (stateFlags & 0x04) != 0;
                 float fuseRemaining = _memory.Float(obj + fuseOff) is { } fVal and > 0f and < 30f ? fVal : 0f;
@@ -1320,6 +1429,9 @@ public sealed class GameEngine : IDisposable
                 bool isEnemyGadget = localTeam == -1 || gadgetTeam == -1 || gadgetTeam != localTeam;
 
                 bool vis = WorldToScreen(pos, cam, ScreenWidth, ScreenHeight, out Vector2 sp);
+                if (vis) espCount++;
+                poolValidCount++;
+
                 legacyList.Add(new GadgetRenderSnapshot
                 {
                     Position = pos,
@@ -1342,40 +1454,89 @@ public sealed class GameEngine : IDisposable
                         IsEnemy: isEnemyGadget,
                         IsVisible: isGadgetVisible,
                         IsArmed: isArmed,
-                        RemainingFuseSeconds: fuseRemaining));
+                        RemainingFuseSeconds: fuseRemaining,
+                        SourcePoolTag: $"{poolName}#{i}",
+                        PositionChain: posChain,
+                        TypeHash: typeHash,
+                        RawOffset8C: raw8C,
+                        RawOffset94: raw94,
+                        TeamId: gadgetTeam,
+                        IsFromGadgetPool: isGadgetMgrPool,
+                        IsKnownGadget: isKnownGadget));
                 }
             }
+
+            if (poolValidCount > 0)
+                activePoolTags.Add($"{poolName}({poolValidCount})");
         }
+
+        string poolListText = activePoolTags.Count > 0 ? string.Join(" ", activePoolTags) : "geen";
+        _gadgetDebugSummary = $"[GADGET DEBUG] {poolListText} | raw={rawCount} pos={posCount} esp={espCount}";
 
         _cachedLegacyGadgets = legacyList;
         _cachedProjectedGadgets = projectedList;
         return (legacyList, projectedList);
     }
 
-    private Vector3 ResolveGadgetPosition(ulong obj, uint chain1, uint worldPosOff)
+    private bool TryResolveGadgetPosition(ulong obj, uint chain1, uint worldPosOff, out Vector3 position, out string chainLabel)
     {
-        // Alleen echte translatie-offsets (0x50 / 0x700), nooit 0x10 of 0x30 (dat zijn rotatie-assen)
-        ulong comp = _memory.Ptr(obj + chain1);
-        if (comp != 0)
+        ulong comp20 = _memory.Ptr(obj + chain1);
+        if (comp20 != 0)
         {
-            if (_memory.Vec3(comp + worldPosOff) is { } v1 && IsValidPos(v1))
-                return v1;
-            if (worldPosOff != 0x50u && _memory.Vec3(comp + 0x50u) is { } v2 && IsValidPos(v2))
-                return v2;
+            if (_memory.Vec3(comp20 + worldPosOff) is { } v1 && IsValidPos(v1))
+            {
+                position = v1;
+                chainLabel = $"pos=p{chain1:X}+{worldPosOff:X}";
+                return true;
+            }
+            if (worldPosOff != 0x50u && _memory.Vec3(comp20 + 0x50u) is { } v2 && IsValidPos(v2))
+            {
+                position = v2;
+                chainLabel = $"pos=p{chain1:X}+50";
+                return true;
+            }
+            if (_memory.Vec3(comp20 + 0x700u) is { } v3 && IsValidPos(v3))
+            {
+                position = v3;
+                chainLabel = $"pos=p{chain1:X}+700";
+                return true;
+            }
         }
 
-        if (_memory.Vec3(obj + 0x700u) is { } vDirect && IsValidPos(vDirect))
-            return vDirect;
+        ulong comp30 = _memory.Ptr(obj + 0x30u);
+        if (comp30 != 0 && _memory.Vec3(comp30 + 0x50u) is { } v30 && IsValidPos(v30))
+        {
+            position = v30;
+            chainLabel = "pos=p30+50";
+            return true;
+        }
 
-        return Vector3.Zero;
+        if (_memory.Vec3(obj + 0x50u) is { } vEnt50 && IsValidPos(vEnt50))
+        {
+            position = vEnt50;
+            chainLabel = "pos=ent+50";
+            return true;
+        }
+
+        if (_memory.Vec3(obj + 0x700u) is { } vEnt700 && IsValidPos(vEnt700))
+        {
+            position = vEnt700;
+            chainLabel = "pos=ent+700";
+            return true;
+        }
+
+        position = Vector3.Zero;
+        chainLabel = "pos=none";
+        return false;
     }
 
-    private (GadgetCategory Cat, UtilityCategory UtilCat, string Label)? ClassifyGadgetFull(ulong obj, ResolvedOffsets off)
+    private (GadgetCategory Cat, UtilityCategory UtilCat, string Label, bool IsKnown)? ClassifyGadgetFull(
+        ulong obj,
+        uint uHash,
+        bool isFromGadgetPool)
     {
-        uint hashOff = off.GadgetTypeHash != 0 ? off.GadgetTypeHash : 0x88u;
-        if (_memory.Int(obj + hashOff) is { } rawHash && rawHash != 0)
+        if (uHash != 0)
         {
-            uint uHash = (uint)rawHash;
             var info = GadgetClassificationCatalog.Resolve(uHash);
             if (!info.DisplayName.StartsWith("Utility 0x", StringComparison.Ordinal))
             {
@@ -1387,7 +1548,7 @@ public sealed class GameEngine : IDisposable
                     UtilityCategory.ExplosiveGadget => GadgetCategory.Explosive,
                     _ => GadgetCategory.DeployableCam
                 };
-                return (mapped, info.Category, info.DisplayName.ToUpperInvariant());
+                return (mapped, info.Category, info.DisplayName.ToUpperInvariant(), true);
             }
         }
 
@@ -1399,19 +1560,25 @@ public sealed class GameEngine : IDisposable
             if (string.IsNullOrWhiteSpace(s)) continue;
 
             if (s.Contains("Frag", StringComparison.OrdinalIgnoreCase) || s.Contains("Grenade", StringComparison.OrdinalIgnoreCase))
-                return (GadgetCategory.Grenade, UtilityCategory.Grenade, "FRAG");
+                return (GadgetCategory.Grenade, UtilityCategory.Grenade, "FRAG", true);
             if (s.Contains("Smoke", StringComparison.OrdinalIgnoreCase) || s.Contains("Gas", StringComparison.OrdinalIgnoreCase))
-                return (GadgetCategory.Smoke, UtilityCategory.Smoke, "SMOKE");
+                return (GadgetCategory.Smoke, UtilityCategory.Smoke, "SMOKE", true);
             if (s.Contains("Flash", StringComparison.OrdinalIgnoreCase) || s.Contains("Stun", StringComparison.OrdinalIgnoreCase) || s.Contains("Candela", StringComparison.OrdinalIgnoreCase))
-                return (GadgetCategory.Flashbang, UtilityCategory.Flashbang, "FLASH");
+                return (GadgetCategory.Flashbang, UtilityCategory.Flashbang, "FLASH", true);
             if (s.Contains("C4", StringComparison.OrdinalIgnoreCase) || s.Contains("Nitro", StringComparison.OrdinalIgnoreCase) ||
                 s.Contains("Breach", StringComparison.OrdinalIgnoreCase) || s.Contains("Claymore", StringComparison.OrdinalIgnoreCase) ||
                 s.Contains("Kapkan", StringComparison.OrdinalIgnoreCase) || s.Contains("Cluster", StringComparison.OrdinalIgnoreCase))
-                return (GadgetCategory.Explosive, UtilityCategory.ExplosiveGadget, "EXPLOSIVE");
+                return (GadgetCategory.Explosive, UtilityCategory.ExplosiveGadget, "EXPLOSIVE", true);
             if (s.Contains("Drone", StringComparison.OrdinalIgnoreCase))
-                return (GadgetCategory.DeployableCam, UtilityCategory.DeployableGadget, "DRONE");
+                return (GadgetCategory.DeployableCam, UtilityCategory.DeployableGadget, "DRONE", true);
             if (s.Contains("Cam", StringComparison.OrdinalIgnoreCase) || s.Contains("Valk", StringComparison.OrdinalIgnoreCase))
-                return (GadgetCategory.DeployableCam, UtilityCategory.DeployableGadget, "CAMERA");
+                return (GadgetCategory.DeployableCam, UtilityCategory.DeployableGadget, "CAMERA", true);
+        }
+
+        // Objecten uit een geldige GadgetManager-pool NIET meer weggooien
+        if (isFromGadgetPool)
+        {
+            return (GadgetCategory.DeployableCam, UtilityCategory.DeployableGadget, $"GADGET 0x{uHash:X}", false);
         }
 
         return null;

@@ -68,8 +68,12 @@ public static class AobScanner
                 uint scannedRva = FindRipRelativeRva(moduleBytes, entry.Signature);
                 if (scannedRva != 0)
                 {
-                    matched++;
-                    return scannedRva;
+                    ulong candidatePtr = memory.Ptr(memory.BaseAddress + scannedRva);
+                    if (candidatePtr > 0x10000 && candidatePtr < 0x7FFFFFFFFFFF)
+                    {
+                        matched++;
+                        return scannedRva;
+                    }
                 }
             }
             return entry.LegacyValue;

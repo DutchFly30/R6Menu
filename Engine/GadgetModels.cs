@@ -41,7 +41,15 @@ public sealed record ProjectedGadget(
     bool IsEnemy,
     bool IsVisible,
     bool IsArmed,
-    float RemainingFuseSeconds);
+    float RemainingFuseSeconds,
+    string SourcePoolTag = "",
+    string PositionChain = "",
+    uint TypeHash = 0,
+    uint RawOffset8C = 0,
+    uint RawOffset94 = 0,
+    int TeamId = -1,
+    bool IsFromGadgetPool = false,
+    bool IsKnownGadget = false);
 
 public sealed class RenderFrameSnapshot
 {
@@ -55,16 +63,19 @@ public sealed class RenderFrameSnapshot
     public bool IsLiveProcessAttached { get; }
     public double EngineTickFps { get; }
     public DateTime TimestampUtc { get; }
+    public string GadgetDebugSummary { get; }
 
     public RenderFrameSnapshot(
         IReadOnlyList<ProjectedGadget> gadgets,
         bool isLiveProcessAttached,
         double engineTickFps,
-        DateTime timestampUtc)
+        DateTime timestampUtc,
+        string gadgetDebugSummary = "")
     {
         Gadgets = gadgets;
         IsLiveProcessAttached = isLiveProcessAttached;
         EngineTickFps = engineTickFps;
         TimestampUtc = timestampUtc;
+        GadgetDebugSummary = gadgetDebugSummary;
     }
 }

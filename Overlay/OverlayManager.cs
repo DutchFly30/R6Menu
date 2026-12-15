@@ -30,13 +30,13 @@ public sealed class OverlayManager : IDisposable
         _isRunning = true;
 
         _overlayWindow = new OverlayWindow();
-        _overlayWindow.SyncBoundsToTargetWindow();
-        _gameEngine.UpdateViewportSize(_overlayWindow.Width, _overlayWindow.Height);
 
         var s = _settingsManager.CurrentSettings;
-        if (s.Esp.Enabled || s.UtilityEsp.Enabled || s.Misc.CustomCrosshair)
+        if (s.Esp.Enabled || s.UtilityEsp.Enabled || s.UtilityEsp.DebugGadgetScanner || s.Misc.CustomCrosshair)
         {
             _overlayWindow.Show();
+            _overlayWindow.SyncBoundsToTargetWindow();
+            _gameEngine.UpdateViewportSize(_overlayWindow.Width, _overlayWindow.Height);
             _overlayWindow.EnsureTopmost();
         }
 
@@ -58,7 +58,7 @@ public sealed class OverlayManager : IDisposable
         if (_overlayWindow is null) return;
 
         var settings = _settingsManager.CurrentSettings;
-        bool shouldShow = settings.Esp.Enabled || settings.UtilityEsp.Enabled || settings.Misc.CustomCrosshair;
+        bool shouldShow = settings.Esp.Enabled || settings.UtilityEsp.Enabled || settings.UtilityEsp.DebugGadgetScanner || settings.Misc.CustomCrosshair;
 
         if (!shouldShow)
         {
@@ -72,6 +72,8 @@ public sealed class OverlayManager : IDisposable
         if (!_overlayWindow.IsVisible)
         {
             _overlayWindow.Show();
+            _overlayWindow.SyncBoundsToTargetWindow();
+            _gameEngine.UpdateViewportSize(_overlayWindow.Width, _overlayWindow.Height);
             _overlayWindow.EnsureTopmost();
         }
 
