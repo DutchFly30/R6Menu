@@ -39,7 +39,7 @@ public sealed class GameEngine : IDisposable
     private readonly byte[] _renderCamBuf = new byte[0x40];
     private readonly byte[] _skelBuf = new byte[0x1100];
     private readonly ulong[] _entityPtrBuf = new ulong[128];
-    private readonly ulong[] _gadgetPtrBuf = new ulong[256];
+    private readonly ulong[] _gadgetPtrBuf = new ulong[512];
     private readonly Dictionary<ulong, GadgetCategory> _gadgetCatCache = new();
     private readonly Dictionary<ulong, ulong> _spottedCompCache = new();
 
@@ -75,6 +75,10 @@ public sealed class GameEngine : IDisposable
     private float _aspectRatio = 1.7778f;
     private string _cachedCamLabel = "Niet gevonden";
     private bool _cachedCamIsManager;
+    private uint _cachedFovXOff;
+    private uint _cachedFovYOff;
+    private bool _cachedFovIsRadians;
+    private long _lastFovOffsetScanMs;
     private string _gadgetDebugSummary = "[GADGET DEBUG] Wachten op scan...";
     private static readonly uint[] GadgetManagerPoolOffsets = { 0x40, 0x38, 0x48, 0x50, 0x60, 0x70, 0x88 };
     private long _lastCamScanMs;
@@ -192,6 +196,10 @@ public sealed class GameEngine : IDisposable
         _glowBackup = null;
         _fovAddr = 0;
         _cachedCamIsManager = false;
+        _cachedFovXOff = 0;
+        _cachedFovYOff = 0;
+        _cachedFovIsRadians = false;
+        _lastFovOffsetScanMs = 0;
     }
 
     private ulong Root(uint offset) => offset == 0 ? 0 : _memory.Ptr(_memory.BaseAddress + offset);
@@ -387,9 +395,7 @@ public sealed class GameEngine : IDisposable
     private ulong LiveFovBase(ResolvedOffsets off)
     {
         ulong cached = Volatile.Read(ref _cachedLiveFovBase);
-        if (cached != 0 &&
-            _memory.Float(cached + 0x38) is >= 0.25f and <= 2.4f &&
-            _memory.Float(cached + 0x3C) is >= 0.25f and <= 2.4f)
+        if (cached != 0 && _memory.Float(cached + 0x38) is >= 0.15f and <= 2.4f)
             return cached;
 
         long now = Environment.TickCount64;
@@ -397,27 +403,31 @@ public sealed class GameEngine : IDisposable
         _lastFovScanMs = now;
 
         Volatile.Write(ref _cachedLiveFovBase, 0);
-        ulong fm = Root(off.FovManager);
-        if (fm == 0) return 0;
 
-        ulong p1 = _memory.Ptr(fm + 0x28);
-        ulong p2 = p1 != 0 ? _memory.Ptr(p1 + 0x0) : 0;
-        if (p2 != 0 &&
-            _memory.Float(p2 + 0x38) is >= 0.4f and <= 2.2f &&
-            _memory.Float(p2 + 0x3C) is >= 0.4f and <= 2.2f)
-        {
-            Volatile.Write(ref _cachedLiveFovBase, p2);
-            return p2;
-        }
+        uint[] fovRvas = off.FovManager != 0 && off.FovManager != 0x51CB730u
+            ? new[] { off.FovManager, 0x51CB730u }
+            : new[] { 0x51CB730u };
 
-        ulong alt1 = _memory.Ptr(fm + 0x0);
-        ulong alt2 = alt1 != 0 ? _memory.Ptr(alt1 + 0x28) : 0;
-        if (alt2 != 0 &&
-            _memory.Float(alt2 + 0x38) is >= 0.4f and <= 2.2f &&
-            _memory.Float(alt2 + 0x3C) is >= 0.4f and <= 2.2f)
+        foreach (uint rva in fovRvas)
         {
-            Volatile.Write(ref _cachedLiveFovBase, alt2);
-            return alt2;
+            ulong fm = Root(rva);
+            if (fm == 0) continue;
+
+            ulong p1 = _memory.Ptr(fm + 0x28);
+            ulong p2 = p1 != 0 ? _memory.Ptr(p1 + 0x0) : 0;
+            if (p2 != 0 && _memory.Float(p2 + 0x38) is >= 0.15f and <= 2.4f)
+            {
+                Volatile.Write(ref _cachedLiveFovBase, p2);
+                return p2;
+            }
+
+            ulong alt1 = _memory.Ptr(fm + 0x0);
+            ulong alt2 = alt1 != 0 ? _memory.Ptr(alt1 + 0x28) : 0;
+            if (alt2 != 0 && _memory.Float(alt2 + 0x38) is >= 0.15f and <= 2.4f)
+            {
+                Volatile.Write(ref _cachedLiveFovBase, alt2);
+                return alt2;
+            }
         }
 
         return 0;
@@ -609,11 +619,11 @@ public sealed class GameEngine : IDisposable
         if (isAds)
         {
             ulong live = LiveFovBase(off);
-            if (live != 0 && _memory.Float(live + 0x38) is { } curScale and >= 0.25f and <= 1.2f)
+            if (live != 0 && _memory.Float(live + 0x38) is { } curScale and >= 0.15f and <= 1.2f)
             {
                 float hipScale = _fovScaleBackup > 0.4f ? _fovScaleBackup : Math.Clamp(vFovDeg / 90f, 0.65f, 1.75f);
                 float ratio = curScale / hipScale;
-                if (ratio is >= 0.25f and <= 1.0f)
+                if (ratio is >= 0.15f and <= 1.0f)
                     zoomScale = ratio;
             }
         }
@@ -634,11 +644,11 @@ public sealed class GameEngine : IDisposable
         float zoomScale = 1.0f;
         bool isAds = (GetAsyncKeyState(0x02) & 0x8000) != 0;
         ulong live = Volatile.Read(ref _cachedLiveFovBase);
-        if (isAds && live != 0 && _memory.Float(live + 0x38) is { } curScale and >= 0.25f and <= 1.2f)
+        if (isAds && live != 0 && _memory.Float(live + 0x38) is { } curScale and >= 0.15f and <= 1.2f)
         {
             float hipScale = _fovScaleBackup > 0.4f ? _fovScaleBackup : Math.Clamp(vFovDeg / 90f, 0.65f, 1.75f);
             float ratio = curScale / hipScale;
-            if (ratio is >= 0.25f and <= 1.0f)
+            if (ratio is >= 0.15f and <= 1.0f)
                 zoomScale = ratio;
         }
 
@@ -647,32 +657,96 @@ public sealed class GameEngine : IDisposable
         return (tanHalfV * aspect, tanHalfV);
     }
 
-    /// <summary>
-    /// Leest direct op het moment van renderen (op de UI-thread) alleen de 64 bytes van de actieve camera-matrix uit.
-    /// Voorkomt dat ESP meebeweegt / achterloopt bij snelle muisbewegingen.
-    /// </summary>
-    private (float fx, float fy) ReadCameraFovFromStruct(ulong camObj, ResolvedOffsets? resOff = null)
+    private bool TryInterpretFovPair(float rawX, float rawY, float targetAspect, out float fx, out float fy, out bool isRadians)
     {
-        uint fovXOff = _offsetTable.Get("camera_fov_x", 0x370);
-        uint fovYOff = _offsetTable.Get("camera_fov_y", 0x384);
+        fx = 0f;
+        fy = 0f;
+        isRadians = false;
 
-        if (_memory.Float(camObj + fovXOff) is { } rawFx &&
-            _memory.Float(camObj + fovYOff) is { } rawFy)
+        float ax = MathF.Abs(rawX);
+        float ay = MathF.Abs(rawY);
+
+        // 1. Directe tangens-waarden (bijv. hipfire ~1.778 / 1.000, ACOG ~0.640 / 0.360)
+        if (ax is >= 0.18f and <= 3.8f && ay is >= 0.10f and <= 2.4f)
         {
-            float fx = MathF.Abs(rawFx);
-            float fy = MathF.Abs(rawFy);
-            float ratio = fy > 0.001f ? fx / fy : 0f;
-
-            // Op een breedbeeldscherm moet fx altijd groter zijn dan fy (fx ≈ fy * aspectRatio)
-            if (fx is >= 0.35f and <= 3.2f &&
-                fy is >= 0.25f and <= 2.2f &&
-                ratio is >= 1.15f and <= 3.6f)
+            float ratio = ax / ay;
+            if (MathF.Abs(ratio - targetAspect) <= 0.035f)
             {
-                return (fx, fy);
+                fx = ax;
+                fy = ay;
+                isRadians = false;
+                return true;
             }
         }
 
-        return resOff is not null ? GetStableFovTangents(resOff) : GetFastRenderFovTangents();
+        // 2. Radialen-waarden (fovX_rad, fovY_rad -> tan(rad * 0.5))
+        if (ax is >= 0.25f and <= 2.75f && ay is >= 0.15f and <= 2.20f)
+        {
+            float tx = MathF.Tan(ax * 0.5f);
+            float ty = MathF.Tan(ay * 0.5f);
+            if (tx is >= 0.15f and <= 3.8f && ty is >= 0.08f and <= 2.4f)
+            {
+                float ratio = tx / ty;
+                if (MathF.Abs(ratio - targetAspect) <= 0.035f)
+                {
+                    fx = tx;
+                    fy = ty;
+                    isRadians = true;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private (float fx, float fy, bool isLive) ReadCameraFovFromStruct(ulong camObj, ResolvedOffsets? resOff = null)
+    {
+        float targetAspect = _aspectRatio is >= 1.1f and <= 3.6f ? _aspectRatio : 1.7778f;
+
+        uint cachedX = Volatile.Read(ref _cachedFovXOff);
+        uint cachedY = Volatile.Read(ref _cachedFovYOff);
+        if (cachedX != 0 && cachedY != 0 &&
+            _memory.Float(camObj + cachedX) is { } cRawX &&
+            _memory.Float(camObj + cachedY) is { } cRawY &&
+            TryInterpretFovPair(cRawX, cRawY, targetAspect, out float cFx, out float cFy, out _))
+        {
+            return (cFx, cFy, true);
+        }
+
+        long now = Environment.TickCount64;
+        if (now - _lastFovOffsetScanMs >= 250)
+        {
+            _lastFovOffsetScanMs = now;
+            Volatile.Write(ref _cachedFovXOff, 0);
+            Volatile.Write(ref _cachedFovYOff, 0);
+
+            byte[]? block = _memory.ReadBytes(camObj + 0x200, 0x2C0);
+            if (block is not null)
+            {
+                uint[] strides = { 0x4, 0x14, 0x10, 0x8, 0x18 };
+                foreach (uint stride in strides)
+                {
+                    for (uint rel = 0; rel + stride + 4 <= (uint)block.Length; rel += 0x4)
+                    {
+                        float rx = BitConverter.ToSingle(block, (int)rel);
+                        float ry = BitConverter.ToSingle(block, (int)(rel + stride));
+                        if (TryInterpretFovPair(rx, ry, targetAspect, out float fx, out float fy, out bool isRad))
+                        {
+                            uint foundX = 0x200u + rel;
+                            uint foundY = foundX + stride;
+                            Volatile.Write(ref _cachedFovXOff, foundX);
+                            Volatile.Write(ref _cachedFovYOff, foundY);
+                            _cachedFovIsRadians = isRad;
+                            return (fx, fy, true);
+                        }
+                    }
+                }
+            }
+        }
+
+        var (fbX, fbY) = resOff is not null ? GetStableFovTangents(resOff) : GetFastRenderFovTangents();
+        return (fbX, fbY, false);
     }
 
     public CameraData GetLiveCameraForRender()
@@ -692,7 +766,7 @@ public sealed class GameEngine : IDisposable
         if (!IsOrthonormalCamera(r, u, f, t))
             return default;
 
-        var (fx, fy) = ReadCameraFovFromStruct(camObj);
+        var (fx, fy, _) = ReadCameraFovFromStruct(camObj);
         return new CameraData
         {
             Right = r,
@@ -767,11 +841,15 @@ public sealed class GameEngine : IDisposable
             !IsOrthonormalCamera(r, u, f, t))
             return false;
 
-        var (fx, fy) = ReadCameraFovFromStruct(obj, resOff);
+        Volatile.Write(ref _cachedFovXOff, 0);
+        Volatile.Write(ref _cachedFovYOff, 0);
+        var (fx, fy, isLive) = ReadCameraFovFromStruct(obj, resOff);
+        string fovSrc = isLive ? $"0x{_cachedFovXOff:X}/0x{_cachedFovYOff:X}" : "FB";
+
         Volatile.Write(ref _cachedCamObj, obj);
         Volatile.Write(ref _cachedCamOff, off);
         _cachedCamIsManager = isManagerCam;
-        _cachedCamLabel = $"Cam: {pathLabel}+0x{off:X} | FOV: ({fx:F3}, {fy:F3})";
+        _cachedCamLabel = $"Cam: {pathLabel}+0x{off:X} | FOV[{fovSrc}]: ({fx:F3}, {fy:F3})";
 
         data = new CameraData
         {
@@ -834,11 +912,12 @@ public sealed class GameEngine : IDisposable
             return false;
         }
 
-        var (fx, fy) = ReadCameraFovFromStruct(camObj, resOff);
-        string basePath = _cachedCamLabel.Contains(" | FOV:")
-            ? _cachedCamLabel[.._cachedCamLabel.IndexOf(" | FOV:", StringComparison.Ordinal)]
+        var (fx, fy, isLive) = ReadCameraFovFromStruct(camObj, resOff);
+        string fovSrc = isLive ? $"0x{_cachedFovXOff:X}/0x{_cachedFovYOff:X}" : "FB";
+        string basePath = _cachedCamLabel.Contains(" | FOV")
+            ? _cachedCamLabel[.._cachedCamLabel.IndexOf(" | FOV", StringComparison.Ordinal)]
             : _cachedCamLabel;
-        _cachedCamLabel = $"{basePath} | FOV: ({fx:F3}, {fy:F3})";
+        _cachedCamLabel = $"{basePath} | FOV[{fovSrc}]: ({fx:F3}, {fy:F3})";
 
         data = new CameraData
         {
@@ -1314,7 +1393,7 @@ public sealed class GameEngine : IDisposable
 
         void TryAddPool(ulong listPtr, int count, string poolName, bool isGadgetMgrPool)
         {
-            if (ProcessMemory.IsValidPointer(listPtr) && count is >= 1 and <= 256 && addedListPtrs.Add(listPtr))
+            if (ProcessMemory.IsValidPointer(listPtr) && count is >= 1 and <= 512 && addedListPtrs.Add(listPtr))
             {
                 candidateLists.Add((listPtr, count, poolName, isGadgetMgrPool));
             }
@@ -1331,7 +1410,7 @@ public sealed class GameEngine : IDisposable
             if (ProcessMemory.IsValidPointer(secondQword) && secondQword > listPtr && (secondQword - listPtr) % 8 == 0)
             {
                 long vecCount = (long)((secondQword - listPtr) / 8);
-                if (vecCount is >= 1 and <= 256)
+                if (vecCount is >= 1 and <= 512)
                 {
                     TryAddPool(listPtr, (int)vecCount, $"{poolName}[vec]", isGadgetMgrPool);
                     return;
@@ -1340,27 +1419,30 @@ public sealed class GameEngine : IDisposable
 
             // 2. Standaard R6 array layout: [listPtr, maskedCount]
             int count = (int)(secondQword & 0x3FF);
-            if (count is >= 1 and <= 256)
+            if (count is >= 1 and <= 512)
             {
                 TryAddPool(listPtr, count, poolName, isGadgetMgrPool);
             }
         }
 
-        // 1. GadgetManager pools: scan alle mogelijke offsets & 1-level subpointers op AOB-RVA en 0x51CB788
-        uint[] gmRvas = off.GadgetManager != 0 && off.GadgetManager != 0x51CB788u
-            ? new[] { off.GadgetManager, 0x51CB788u }
-            : new[] { 0x51CB788u };
+        // 1. GadgetManager pools (AOB-RVA + omliggende .data pointers rond 0x51CB788)
+        uint[] gmRvas = new[] { off.GadgetManager, 0x51CB788u, 0x51CB780u, 0x51CB790u, 0x51B8968u, 0x51B8970u }
+            .Where(r => r != 0)
+            .Distinct()
+            .ToArray();
 
         uint[] subPtrOffsets = { 0x0, 0x8, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0x40, 0x48, 0x50, 0x60, 0x68, 0x70, 0x78, 0x80, 0xB8, 0x1C8 };
+        ulong primaryGmPtr = 0;
 
         foreach (uint gmRva in gmRvas)
         {
             ulong gadgetMgr = Root(gmRva);
             if (gadgetMgr == 0) continue;
+            if (primaryGmPtr == 0) primaryGmPtr = gadgetMgr;
 
-            string gmPrefix = gmRva == 0x51CB788u && off.GadgetManager != 0x51CB788u ? "GM_LEG" : "GM";
+            string gmPrefix = gmRva == 0x51CB788u ? "GM" : $"GM(0x{gmRva:X})";
 
-            for (uint listOff = 0x0; listOff <= 0x1F8; listOff += 0x8)
+            for (uint listOff = 0x0; listOff <= 0x2F8; listOff += 0x8)
             {
                 TryProbeContainerSlot(gadgetMgr, listOff, $"{gmPrefix}+0x{listOff:X}", isGadgetMgrPool: true);
             }
@@ -1377,19 +1459,35 @@ public sealed class GameEngine : IDisposable
             }
         }
 
-        // 2. NetworkManager -> 0xF0 -> 0x10
+        // 2. NetworkManager -> 0xF0 -> 0x10 / 0x20 / 0x30 (drones, throwables, C4)
         ulong nm = Root(off.NetworkManager != 0 ? off.NetworkManager : 0x51B8958u);
         if (nm != 0)
         {
             ulong p1 = _memory.Ptr(nm + 0xF0);
-            ulong p2 = p1 == 0 ? 0 : _memory.Ptr(p1 + 0x10);
-            if (p2 != 0)
+            if (p1 != 0)
             {
-                TryProbeContainerSlot(p2, 0x0, "NM->0xF0->0x10", isGadgetMgrPool: false);
+                foreach (uint netSub in new uint[] { 0x10, 0x20, 0x30, 0x40 })
+                {
+                    ulong p2 = _memory.Ptr(p1 + netSub);
+                    if (p2 != 0)
+                    {
+                        TryProbeContainerSlot(p2, 0x0, $"NM->0xF0->0x{netSub:X}", isGadgetMgrPool: true);
+                    }
+                }
             }
         }
 
-        // 3. Niet-speler objecten in GameManager
+        // 3. GameManager: scan naast 0x1C8 ook alle andere lijsten (map-camera's / wereld-gadgets)
+        ulong gameMgr = Root(off.GameManager != 0 ? off.GameManager : 0x51CB748u);
+        if (gameMgr != 0)
+        {
+            for (uint gmListOff = 0x0; gmListOff <= 0x3F8; gmListOff += 0x8)
+            {
+                if (gmListOff == 0x1C8 || gmListOff == off.EntityList) continue;
+                TryProbeContainerSlot(gameMgr, gmListOff, $"GameMgr+0x{gmListOff:X}", isGadgetMgrPool: false);
+            }
+        }
+
         foreach (var (entList, entCount) in GetAllEntityLists(off))
         {
             TryAddPool(entList, entCount, "GameMgr", isGadgetMgrPool: false);
@@ -1506,7 +1604,7 @@ public sealed class GameEngine : IDisposable
         }
 
         string poolListText = activePoolTags.Count > 0 ? string.Join(" ", activePoolTags) : "geen";
-        _gadgetDebugSummary = $"[GADGET DEBUG] pools={candidateLists.Count} active={poolListText} | raw={rawCount} pos={posCount} esp={espCount}";
+        _gadgetDebugSummary = $"[GADGET DEBUG] GM=0x{primaryGmPtr:X} pools={candidateLists.Count} active={poolListText} | raw={rawCount} pos={posCount} esp={espCount}";
 
         _cachedLegacyGadgets = legacyList;
         _cachedProjectedGadgets = projectedList;
