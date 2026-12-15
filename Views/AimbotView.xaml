@@ -1,0 +1,110 @@
+<UserControl x:Class="SiegeThrowback.Views.AimbotView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SiegeThrowback.Views.Controls"
+             Background="{StaticResource BgPrimaryBrush}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20">
+            <TextBlock Text="AIMBOT CONFIGURATION" FontSize="20" FontWeight="Bold" Margin="0,0,0,14" />
+
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="GENERAL &amp; ACTIVATION" Style="{StaticResource SectionTitleStyle}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Enable Aimbot" IsChecked="{Binding Enabled}" />
+                    <controls:HotkeySelectorControl DataContext="{Binding AimKey}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Closest Target Selection" IsChecked="{Binding ClosestTargetSelection}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Visibility Check" IsChecked="{Binding VisibilityCheck}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Draw FOV Circle" IsChecked="{Binding DrawFovCircle}" />
+                    <controls:ColorPickerControl DataContext="{Binding FovCircleColor}" />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="TARGETING &amp; BONES" Style="{StaticResource SectionTitleStyle}" />
+                    <TextBlock Text="Primary Aim Bone" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,4,0,2" />
+                    <ComboBox SelectedValuePath="Content" SelectedValue="{Binding AimBone}">
+                        <ComboBoxItem Content="Head" />
+                        <ComboBoxItem Content="Neck" />
+                        <ComboBoxItem Content="Chest" />
+                    </ComboBox>
+                    <StackPanel Orientation="Horizontal" Margin="0,8">
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Head" IsChecked="{Binding HeadBoneEnabled}" Margin="0,0,16,0" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Neck" IsChecked="{Binding NeckBoneEnabled}" Margin="0,0,16,0" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Chest" IsChecked="{Binding ChestBoneEnabled}" />
+                    </StackPanel>
+
+                    <TextBlock Text="Target Priority" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,4,0,2" />
+                    <ComboBox SelectedValuePath="Content" SelectedValue="{Binding TargetPriority}">
+                        <ComboBoxItem Content="Closest to Crosshair" />
+                        <ComboBoxItem Content="Lowest Distance" />
+                        <ComboBoxItem Content="Lowest Health" />
+                    </ComboBox>
+
+                    <TextBlock Text="Team Selection" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,8,0,2" />
+                    <ComboBox SelectedValuePath="Content" SelectedValue="{Binding TeamSelection}">
+                        <ComboBoxItem Content="Enemies Only" />
+                        <ComboBoxItem Content="Friendlies Only" />
+                        <ComboBoxItem Content="All Players" />
+                    </ComboBox>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="FOV, SMOOTHNESS, PREDICTION &amp; RECOIL" Style="{StaticResource SectionTitleStyle}" />
+
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Aimbot FOV: " />
+                        <TextBlock Text="{Binding Fov}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="1" Maximum="180" Value="{Binding Fov}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="Smoothness: " />
+                        <TextBlock Text="{Binding Smoothness}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="1" Maximum="30" Value="{Binding Smoothness}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="Maximum Target Distance (m): " />
+                        <TextBlock Text="{Binding MaxTargetDistance}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="10" Maximum="300" Value="{Binding MaxTargetDistance}" />
+
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Aim Prediction" IsChecked="{Binding AimPrediction}" Margin="0,8,0,0" />
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Prediction Scale: " />
+                        <TextBlock Text="{Binding PredictionScale}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0.1" Maximum="3.0" Value="{Binding PredictionScale}" />
+
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Recoil Control Settings" IsChecked="{Binding RecoilCompensation}" Margin="0,8,0,0" />
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Horizontal Recoil (%): " />
+                        <TextBlock Text="{Binding RecoilStrengthX}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0" Maximum="100" Value="{Binding RecoilStrengthX}" />
+
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Vertical Recoil (%): " />
+                        <TextBlock Text="{Binding RecoilStrengthY}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0" Maximum="100" Value="{Binding RecoilStrengthY}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="Horizontal Sensitivity: " />
+                        <TextBlock Text="{Binding HorizontalSensitivity}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0.1" Maximum="5.0" Value="{Binding HorizontalSensitivity}" />
+
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Vertical Sensitivity: " />
+                        <TextBlock Text="{Binding VerticalSensitivity}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0.1" Maximum="5.0" Value="{Binding VerticalSensitivity}" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

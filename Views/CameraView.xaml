@@ -1,0 +1,43 @@
+<UserControl x:Class="SiegeThrowback.Views.CameraView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{StaticResource BgPrimaryBrush}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20">
+            <TextBlock Text="CAMERA SETTINGS" FontSize="20" FontWeight="Bold" Margin="0,0,0,14" />
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="FIELD OF VIEW &amp; PERSPECTIVE" Style="{StaticResource SectionTitleStyle}" />
+
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Camera FOV: " />
+                        <TextBlock Text="{Binding CameraFov}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="60" Maximum="140" Value="{Binding CameraFov}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <TextBlock Text="Camera Sensitivity: " />
+                        <TextBlock Text="{Binding CameraSensitivity}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0.1" Maximum="5.0" Value="{Binding CameraSensitivity}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <TextBlock Text="Camera Smoothing: " />
+                        <TextBlock Text="{Binding CameraSmoothing}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0" Maximum="20" Value="{Binding CameraSmoothing}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <TextBlock Text="Camera Distance (m): " />
+                        <TextBlock Text="{Binding CameraDistance}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0.5" Maximum="15.0" Value="{Binding CameraDistance}" />
+
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Third Person Camera" IsChecked="{Binding ThirdPersonCamera}" Margin="0,10,0,0" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Free Camera" IsChecked="{Binding FreeCamera}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Spectator Camera" IsChecked="{Binding SpectatorCamera}" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

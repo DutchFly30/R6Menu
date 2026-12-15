@@ -1,0 +1,56 @@
+<UserControl x:Class="SiegeThrowback.Views.GlowView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SiegeThrowback.Views.Controls"
+             Background="{StaticResource BgPrimaryBrush}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20">
+            <TextBlock Text="GLOW VISUAL CONFIGURATION" FontSize="20" FontWeight="Bold" Margin="0,0,0,14" />
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="FLOAT CHANNELS &amp; DISTANCE" Style="{StaticResource SectionTitleStyle}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Enable Glow" IsChecked="{Binding Enabled}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <TextBlock Text="Glow Red: " />
+                        <TextBlock Text="{Binding GlowRed}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0" Maximum="1" Value="{Binding GlowRed}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="Glow Green: " />
+                        <TextBlock Text="{Binding GlowGreen}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0" Maximum="1" Value="{Binding GlowGreen}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="Glow Blue: " />
+                        <TextBlock Text="{Binding GlowBlue}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0" Maximum="1" Value="{Binding GlowBlue}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="Glow Alpha: " />
+                        <TextBlock Text="{Binding GlowAlpha}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0" Maximum="1" Value="{Binding GlowAlpha}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="Glow Distance (m): " />
+                        <TextBlock Text="{Binding GlowDistance}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="10" Maximum="300" Value="{Binding GlowDistance}" />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="GLOW COLOR PICKERS" Style="{StaticResource SectionTitleStyle}" />
+                    <controls:ColorPickerControl DataContext="{Binding PrimaryGlowColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding EnemyGlowColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding FriendlyGlowColor}" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

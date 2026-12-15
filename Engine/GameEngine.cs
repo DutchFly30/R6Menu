@@ -1,0 +1,1456 @@
+﻿using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text;
+using SiegeThrowback.Core;
+using SiegeThrowback.Models;
+using SiegeThrowback.Modules;
+using SiegeThrowback.Offsets;
+
+namespace SiegeThrowback.Engine;
+
+public sealed class GameEngine : IDisposable
+{
+    private const string TargetProcessName = "RainbowSix";
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeEndPeriod(uint uPeriod);
+
+    private readonly SettingsManager _settingsManager;
+    private readonly ResolvedOffsetTable _offsetTable;
+    private readonly HotkeyManager _hotkeyManager;
+    private readonly LegacyOffsetDatabase _offsetDatabase;
+    private readonly ProcessMemory _memory = new();
+    private readonly GlobalInputService _inputService = new();
+    private readonly CombatController _combat = new();
+
+    private readonly byte[] _camBuf = new byte[0x80];
+    private readonly byte[] _renderCamBuf = new byte[0x40];
+    private readonly byte[] _skelBuf = new byte[0x1100];
+    private readonly ulong[] _entityPtrBuf = new ulong[128];
+    private readonly ulong[] _gadgetPtrBuf = new ulong[256];
+    private readonly Dictionary<ulong, GadgetCategory> _gadgetCatCache = new();
+    private readonly Dictionary<ulong, ulong> _spottedCompCache = new();
+
+    private ResolvedOffsets? _offsets;
+    private CancellationTokenSource? _cts;
+    private Task? _workerTask;
+    private long _lastAttachAttemptMs;
+    private long _lastScanAttemptMs;
+    private bool _wasInMatch;
+
+    // Glow backup state
+    private static readonly uint[] GlowBackupOffsets = { 0x110, 0x114, 0x118, 0x11C, 0x130, 0x134, 0x138 };
+    private ulong _glowAddr;
+    private float[]? _glowBackup;
+    private long _lastGlowWriteMs;
+
+    // FOV backup state
+    private ulong _fovAddr;
+    private float _fovBackup;
+    private ulong _cachedLiveFovBase;
+    private float _fovScaleBackup;
+    private float _lastResolvedFovDeg = 60f;
+    private long _lastFovScanMs;
+
+    // Local player & camera cache
+    private long _lastLocalCheckMs;
+    private long _lastCacheCleanupMs;
+    private ulong _cachedLocalEnt;
+    private ulong _cachedLocalPawn;
+
+    private ulong _cachedCamObj;
+    private uint _cachedCamOff;
+    private float _aspectRatio = 1.7778f;
+    private string _cachedCamLabel = "Niet gevonden";
+    private long _lastCamScanMs;
+    private long _lastCamPtrVerifyMs;
+
+    private double _viewportWidth = 1920.0;
+    private double _viewportHeight = 1080.0;
+
+    private volatile GameFrameSnapshot _currentPlayerFrame = new();
+    private volatile RenderFrameSnapshot _currentSnapshot = RenderFrameSnapshot.Empty;
+
+    public GameFrameSnapshot CurrentPlayerFrame => _currentPlayerFrame;
+    public GameFrameSnapshot LatestSnapshot => _currentPlayerFrame;
+    public RenderFrameSnapshot CurrentSnapshot => _currentSnapshot;
+    public ResolvedOffsets? Offsets => _offsets;
+
+    public bool SimulationPreviewEnabled { get; set; }
+
+    public int ScreenWidth
+    {
+        get => (int)Math.Round(_viewportWidth);
+        set => UpdateViewportSize(value, _viewportHeight);
+    }
+
+    public int ScreenHeight
+    {
+        get => (int)Math.Round(_viewportHeight);
+        set => UpdateViewportSize(_viewportWidth, value);
+    }
+
+    public event Action<string>? StatusChanged;
+    public event Action? MenuToggleRequested;
+    public event Action<RenderFrameSnapshot>? FrameUpdated;
+
+    public GameEngine(
+        SettingsManager settingsManager,
+        ResolvedOffsetTable offsetTable,
+        HotkeyManager? hotkeyManager = null,
+        LegacyOffsetDatabase? offsetDatabase = null)
+    {
+        _settingsManager = settingsManager;
+        _offsetTable = offsetTable;
+        _offsetDatabase = offsetDatabase ?? new LegacyOffsetDatabase();
+
+        if (hotkeyManager is not null)
+        {
+            _hotkeyManager = hotkeyManager;
+        }
+        else
+        {
+            _hotkeyManager = new HotkeyManager();
+            var s = _settingsManager.CurrentSettings;
+            _hotkeyManager.Register(s.Aimbot.AimKey);
+            _hotkeyManager.Register(s.SilentAim.ActivationKey);
+            _hotkeyManager.Register(s.Triggerbot.ActivationKey);
+            _hotkeyManager.Register(s.Misc.MenuHotkey);
+        }
+
+        _inputService.MenuToggleRequested += () => MenuToggleRequested?.Invoke();
+    }
+
+    public void UpdateViewportSize(double width, double height)
+    {
+        if (width > 1.0 && height > 1.0)
+        {
+            _viewportWidth = width;
+            _viewportHeight = height;
+            _aspectRatio = (float)(width / height);
+        }
+    }
+
+    public void Start()
+    {
+        if (_workerTask is not null) return;
+        timeBeginPeriod(1);
+        _cts = new CancellationTokenSource();
+        _workerTask = Task.Run(() => PollLoopAsync(_cts.Token));
+    }
+
+    public void Stop()
+    {
+        if (_cts is null) return;
+        _cts.Cancel();
+        try
+        {
+            _workerTask?.Wait(500);
+        }
+        catch
+        {
+            // Ignore cancellation exception
+        }
+        finally
+        {
+            _cts.Dispose();
+            _cts = null;
+            _workerTask = null;
+            _memory.Detach();
+            ResetCaches();
+            timeEndPeriod(1);
+        }
+    }
+
+    private void ResetCaches()
+    {
+        _gadgetCatCache.Clear();
+        _spottedCompCache.Clear();
+        _cachedLocalEnt = 0;
+        _cachedLocalPawn = 0;
+        Volatile.Write(ref _cachedCamObj, 0);
+        Volatile.Write(ref _cachedCamOff, 0);
+        _cachedCamLabel = "Niet gevonden";
+        Volatile.Write(ref _cachedLiveFovBase, 0);
+        _fovScaleBackup = 0;
+        _glowAddr = 0;
+        _glowBackup = null;
+        _fovAddr = 0;
+    }
+
+    private ulong Root(uint offset) => offset == 0 ? 0 : _memory.Ptr(_memory.BaseAddress + offset);
+
+    private ulong ResolveSkeleton(ulong pawn, ulong entity)
+    {
+        ulong mainComp = pawn != 0 ? _memory.Ptr(pawn + 0xD8) : 0;
+        ulong skel = mainComp != 0 ? _memory.Ptr(mainComp + 0xD0) : 0;
+        if (skel != 0) return skel;
+
+        if (entity != 0)
+        {
+            ulong entSkel = _memory.Ptr(entity + 0x20);
+            if (entSkel != 0) return entSkel;
+        }
+
+        return pawn != 0 ? _memory.Ptr(pawn + 0x20) : 0;
+    }
+
+    private async Task PollLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(4));
+        var fpsWatch = Stopwatch.StartNew();
+        int frames = 0;
+        double measuredFps = 0.0;
+
+        while (!ct.IsCancellationRequested && await timer.WaitForNextTickAsync(ct))
+        {
+            frames++;
+            if (fpsWatch.ElapsedMilliseconds >= 500)
+            {
+                measuredFps = frames * 1000.0 / fpsWatch.ElapsedMilliseconds;
+                frames = 0;
+                fpsWatch.Restart();
+            }
+
+            try
+            {
+                Tick(measuredFps);
+            }
+            catch
+            {
+                _currentPlayerFrame = new GameFrameSnapshot { IsGameAttached = _memory.IsAttached };
+                PublishSnapshot(new RenderFrameSnapshot(Array.Empty<ProjectedGadget>(), _memory.IsAttached, measuredFps, DateTime.UtcNow));
+            }
+        }
+    }
+
+    private void Tick(double tickFps)
+    {
+        MenuSettings settings = _settingsManager.CurrentSettings;
+        _inputService.Poll(_hotkeyManager, settings.Misc.MenuHotkey);
+
+        long now = Environment.TickCount64;
+        if (!_memory.IsAttached || !_memory.IsProcessAlive())
+        {
+            if (_memory.IsAttached)
+            {
+                _memory.Detach();
+                ResetCaches();
+                _offsets = null;
+                _wasInMatch = false;
+                StatusChanged?.Invoke("RainbowSix.exe afgesloten — wachten op game...");
+            }
+
+            if (now - _lastAttachAttemptMs >= 1500)
+            {
+                _lastAttachAttemptMs = now;
+                if (_memory.Attach(TargetProcessName))
+                {
+                    ResetCaches();
+                    ResolveAndSyncOffsets();
+                    _lastScanAttemptMs = now;
+                    StatusChanged?.Invoke($"Gekoppeld aan RainbowSix.exe (PID {_memory.ProcessId}) — {_offsets?.SignaturesMatchedCount ?? 0} signatures gematcht.");
+                }
+            }
+
+            if (!_memory.IsAttached)
+            {
+                _currentPlayerFrame = new GameFrameSnapshot { IsGameAttached = false };
+                PublishSnapshot(new RenderFrameSnapshot(Array.Empty<ProjectedGadget>(), false, tickFps, DateTime.UtcNow));
+                return;
+            }
+        }
+
+        if (_offsets is null || (_offsets.SignaturesMatchedCount == 0 && now - _lastScanAttemptMs >= 3000))
+        {
+            _lastScanAttemptMs = now;
+            ResolveAndSyncOffsets();
+        }
+
+        if (_offsets is null)
+            return;
+
+        ApplyGlow(settings, _offsets);
+        ApplyFov(settings, _offsets);
+
+        var (playerFrame, projectedGadgets) = ReadWorldFrame(settings, _offsets);
+        _currentPlayerFrame = playerFrame;
+
+        if (playerFrame.IsInMatch && !_wasInMatch)
+        {
+            _wasInMatch = true;
+            Volatile.Write(ref _cachedCamObj, 0);
+            _cachedLocalEnt = 0;
+            _cachedLocalPawn = 0;
+        }
+        else if (!playerFrame.IsInMatch && _wasInMatch)
+        {
+            _wasInMatch = false;
+            Volatile.Write(ref _cachedCamObj, 0);
+        }
+
+        _combat.Update(playerFrame, settings, ScreenWidth, ScreenHeight);
+        PublishSnapshot(new RenderFrameSnapshot(projectedGadgets, playerFrame.IsGameAttached, tickFps, DateTime.UtcNow));
+    }
+
+    private void ResolveAndSyncOffsets()
+    {
+        var resolved = AobScanner.ResolveAll(_memory, _offsetDatabase);
+        _offsets = resolved;
+
+        _offsetTable.Override("game_manager", resolved.GameManager);
+        _offsetTable.Override("fov_manager", resolved.FovManager);
+        _offsetTable.Override("status_manager", resolved.StatusManager);
+        _offsetTable.Override("network_manager", resolved.NetworkManager);
+        _offsetTable.Override("round_manager", resolved.RoundManager);
+        _offsetTable.Override("glow_manager", resolved.GlowManager);
+        _offsetTable.Override("skin_manager", resolved.SkinManager);
+        _offsetTable.Override("camrea_manager", resolved.CameraManager);
+        _offsetTable.Override("game_profile", resolved.GameProfile);
+        _offsetTable.Override("gadget_manager", resolved.GadgetManager);
+    }
+
+    private void PublishSnapshot(RenderFrameSnapshot snapshot)
+    {
+        _currentSnapshot = snapshot;
+        FrameUpdated?.Invoke(snapshot);
+    }
+
+    // ---------- Glow & Chams ----------
+    private void ApplyGlow(MenuSettings settings, ResolvedOffsets off)
+    {
+        ulong glowMgr = Root(off.GlowManager);
+        ulong g = glowMgr == 0 ? 0 : _memory.Ptr(glowMgr + off.GlowBase);
+
+        if (!settings.Glow.Enabled)
+        {
+            if (_glowBackup is not null && g == _glowAddr && g != 0)
+            {
+                for (int i = 0; i < GlowBackupOffsets.Length; i++)
+                    _memory.Write(_glowAddr + GlowBackupOffsets[i], _glowBackup[i]);
+            }
+            _glowAddr = 0;
+            _glowBackup = null;
+            return;
+        }
+
+        if (g == 0) return;
+        long now = Environment.TickCount64;
+        if (g == _glowAddr && now - _lastGlowWriteMs < 100)
+            return;
+
+        if (g != _glowAddr)
+        {
+            var values = GlowBackupOffsets.Select(o => _memory.Float(g + o)).ToArray();
+            if (values.Any(v => v is null)) return;
+            _glowBackup = values.Select(v => v!.Value).ToArray();
+            _glowAddr = g;
+        }
+
+        _lastGlowWriteMs = now;
+        uint rOff = off.GlowRed != 0 ? off.GlowRed : 0x110u;
+        uint gOff = off.GlowGreen != 0 ? off.GlowGreen : 0x114u;
+        uint bOff = off.GlowBlue != 0 ? off.GlowBlue : 0x118u;
+        uint dOff = off.GlowDistance != 0 ? off.GlowDistance : 0x130u;
+
+        _memory.Write(g + rOff, settings.Glow.GlowRed);
+        _memory.Write(g + gOff, settings.Glow.GlowGreen);
+        _memory.Write(g + bOff, settings.Glow.GlowBlue);
+        _memory.Write(g + 0x11Cu, settings.Glow.GlowAlpha);
+        _memory.Write(g + 0x138u, settings.Glow.GlowAlpha);
+        _memory.Write(g + dOff, 0.0f);
+        _memory.Write(g + dOff + 0x4u, settings.Glow.GlowDistance);
+    }
+
+    // ---------- FOV ----------
+    private ulong LiveFovBase(ResolvedOffsets off)
+    {
+        ulong cached = Volatile.Read(ref _cachedLiveFovBase);
+        if (cached != 0 &&
+            _memory.Float(cached + 0x38) is >= 0.25f and <= 2.4f &&
+            _memory.Float(cached + 0x3C) is >= 0.25f and <= 2.4f)
+            return cached;
+
+        long now = Environment.TickCount64;
+        if (now - _lastFovScanMs < 500) return 0;
+        _lastFovScanMs = now;
+
+        Volatile.Write(ref _cachedLiveFovBase, 0);
+        ulong fm = Root(off.FovManager);
+        if (fm == 0) return 0;
+
+        ulong p1 = _memory.Ptr(fm + 0x28);
+        ulong p2 = p1 != 0 ? _memory.Ptr(p1 + 0x0) : 0;
+        if (p2 != 0 &&
+            _memory.Float(p2 + 0x38) is >= 0.4f and <= 2.2f &&
+            _memory.Float(p2 + 0x3C) is >= 0.4f and <= 2.2f)
+        {
+            Volatile.Write(ref _cachedLiveFovBase, p2);
+            return p2;
+        }
+
+        ulong alt1 = _memory.Ptr(fm + 0x0);
+        ulong alt2 = alt1 != 0 ? _memory.Ptr(alt1 + 0x28) : 0;
+        if (alt2 != 0 &&
+            _memory.Float(alt2 + 0x38) is >= 0.4f and <= 2.2f &&
+            _memory.Float(alt2 + 0x3C) is >= 0.4f and <= 2.2f)
+        {
+            Volatile.Write(ref _cachedLiveFovBase, alt2);
+            return alt2;
+        }
+
+        return 0;
+    }
+
+    private void ApplyFov(MenuSettings settings, ResolvedOffsets off)
+    {
+        float worldFov = (float)settings.Camera.CameraFov;
+        if (worldFov is < 55f or > 150f) return;
+
+        ulong sm = Root(off.SettingsManager);
+        ulong sAddr = (sm != 0 && off.FovSetting != 0) ? sm + off.FovSetting : 0;
+        if (sAddr != 0)
+        {
+            if (sAddr != _fovAddr && _memory.Float(sAddr) is { } old and >= 40f and <= 170f)
+            {
+                _fovBackup = old;
+                _fovAddr = sAddr;
+            }
+            _memory.Write(sAddr, worldFov);
+        }
+
+        ulong live = LiveFovBase(off);
+        if (live != 0)
+        {
+            bool isAds = (GetAsyncKeyState(0x02) & 0x8000) != 0;
+            if (sAddr == 0 && !isAds && _memory.Float(live + 0x38) is { } curWorld and >= 0.4f and <= 2.4f)
+            {
+                if (_fovScaleBackup == 0) _fovScaleBackup = curWorld;
+                float worldScale = Math.Clamp(worldFov / 90f, 0.65f, 1.75f);
+                _memory.Write(live + 0x38, worldScale);
+            }
+        }
+    }
+
+    // ---------- Entity-lijsten & Local Player ----------
+    private int ReadMaskedCount(ulong addr) => (_memory.Int(addr) ?? 0) & 0x3FF;
+
+    private IEnumerable<(ulong list, int count)> GetAllEntityLists(ResolvedOffsets off)
+    {
+        ulong gm = Root(off.GameManager);
+        if (gm == 0) yield break;
+
+        var seen = new HashSet<ulong>();
+
+        if (off.EntityList != 0)
+        {
+            ulong list = _memory.Ptr(gm + off.EntityList);
+            uint countOff = off.EntityCount != 0 ? off.EntityCount : off.EntityList + 0x8;
+            int count = ReadMaskedCount(gm + countOff);
+            if (list != 0 && count is >= 1 and <= 128 && seen.Add(list))
+                yield return (list, count);
+        }
+
+        foreach (uint fallbackOff in new uint[] { 0x1C8, 0xB8 })
+        {
+            if (fallbackOff == off.EntityList) continue;
+            ulong list = _memory.Ptr(gm + fallbackOff);
+            int count = ReadMaskedCount(gm + fallbackOff + 0x8);
+            if (list != 0 && count is >= 1 and <= 128 && seen.Add(list))
+                yield return (list, count);
+        }
+    }
+
+    private ulong ResolvePawnFromEntity(ulong entity, ResolvedOffsets off)
+    {
+        if (off.EntityPawn != 0)
+        {
+            ulong p = _memory.Ptr(entity + off.EntityPawn);
+            if (p != 0) return p;
+        }
+        if (off.EntityChain1 != 0)
+        {
+            ulong c1 = _memory.Ptr(entity + off.EntityChain1);
+            ulong c2 = c1 == 0 ? 0 : _memory.Ptr(c1 + off.EntityChain2);
+            ulong c3 = c2 == 0 ? 0 : _memory.Ptr(c2 + off.EntityChain3);
+            if (c3 != 0) return c3;
+        }
+        return 0;
+    }
+
+    private void RefreshLocalPlayer(ResolvedOffsets off)
+    {
+        long now = Environment.TickCount64;
+        if (now - _lastLocalCheckMs < 600 && _cachedLocalEnt != 0) return;
+        _lastLocalCheckMs = now;
+
+        ulong gp = Root(off.GameProfile);
+        if (gp == 0) { _cachedLocalEnt = 0; _cachedLocalPawn = 0; return; }
+        ulong p1 = _memory.Ptr(gp + 0x78);
+        ulong p2 = p1 == 0 ? 0 : _memory.Ptr(p1 + 0x0);
+        _cachedLocalEnt = p2 == 0 ? 0 : _memory.Ptr(p2 + 0x28);
+        _cachedLocalPawn = _cachedLocalEnt != 0 ? ResolvePawnFromEntity(_cachedLocalEnt, off) : 0;
+    }
+
+    private ulong ResolveSpottedComponent(ulong pawn)
+    {
+        if (pawn == 0) return 0;
+
+        long now = Environment.TickCount64;
+        if (now - _lastCacheCleanupMs > 4000)
+        {
+            _lastCacheCleanupMs = now;
+            if (_spottedCompCache.Count > 128) _spottedCompCache.Clear();
+        }
+
+        if (_spottedCompCache.TryGetValue(pawn, out ulong cached))
+            return cached;
+
+        ulong mainComp = _memory.Ptr(pawn + 0xD8);
+        if (mainComp == 0)
+        {
+            _spottedCompCache[pawn] = 0;
+            return 0;
+        }
+
+        for (uint off = 0; off <= 0x78; off += 0x8)
+        {
+            ulong comp = _memory.Ptr(mainComp + off);
+            if (comp == 0) continue;
+            byte? b1 = _memory.Byte(comp + 0x532);
+            byte? b2 = _memory.Byte(comp + 0x534);
+            if (b1 is 0 or 1 && b2 is 0 or 1)
+            {
+                _spottedCompCache[pawn] = comp;
+                return comp;
+            }
+        }
+
+        _spottedCompCache[pawn] = 0;
+        return 0;
+    }
+
+    private bool CheckPawnVisible(ulong pawn, ulong entity, ResolvedOffsets off)
+    {
+        ulong comp = ResolveSpottedComponent(pawn);
+        if (comp != 0)
+        {
+            byte? los = _memory.Byte(comp + 0x532);
+            if (los is 0 or 1)
+                return los.Value == 1;
+        }
+
+        if (off.SpottedChain1 != 0 && off.SpottedChain2 != 0)
+        {
+            ulong spPawn = pawn != 0 ? _memory.Ptr(pawn + off.SpottedChain1) : 0;
+            if (spPawn != 0 && _memory.Byte(spPawn + off.SpottedChain2) is { } bPawn)
+                return bPawn == 1;
+
+            ulong spEnt = entity != 0 ? _memory.Ptr(entity + off.SpottedChain1) : 0;
+            if (spEnt != 0 && _memory.Byte(spEnt + off.SpottedChain2) is { } bEnt)
+                return bEnt == 1;
+        }
+        return true;
+    }
+
+    // ---------- 3D Camera ----------
+    private static Vector3 ReadVec3FromBuf(byte[] buf, int off) =>
+        new(BitConverter.ToSingle(buf, off), BitConverter.ToSingle(buf, off + 4), BitConverter.ToSingle(buf, off + 8));
+
+    private static bool IsOrthonormalCamera(Vector3 r, Vector3 u, Vector3 f, Vector3 t)
+    {
+        if (float.IsNaN(r.X) || float.IsNaN(u.X) || float.IsNaN(f.X) || float.IsNaN(t.X)) return false;
+        if (Math.Abs(r.Length() - 1f) > 0.08f) return false;
+        if (Math.Abs(u.Length() - 1f) > 0.08f) return false;
+        if (Math.Abs(f.Length() - 1f) > 0.08f) return false;
+        if (u.Z <= 0.02f) return false;
+
+        if (Math.Abs(Vector3.Dot(r, u)) > 0.08f) return false;
+        if (Math.Abs(Vector3.Dot(r, f)) > 0.08f) return false;
+        if (Math.Abs(Vector3.Dot(u, f)) > 0.08f) return false;
+
+        return t.Length() > 0.05f && Math.Abs(t.X) < 5000f && Math.Abs(t.Y) < 5000f && Math.Abs(t.Z) < 1500f;
+    }
+
+    private (float fx, float fy) GetStableFovTangents(ResolvedOffsets off)
+    {
+        float vFovDeg = 60f;
+        ulong sm = Root(off.SettingsManager);
+        if (sm != 0 && off.FovSetting != 0 && _memory.Float(sm + off.FovSetting) is { } deg and >= 50f and <= 160f)
+            vFovDeg = deg;
+        else if (_settingsManager.CurrentSettings.Camera.CameraFov is >= 50 and <= 160)
+            vFovDeg = (float)_settingsManager.CurrentSettings.Camera.CameraFov;
+
+        _lastResolvedFovDeg = vFovDeg;
+
+        float zoomScale = 1.0f;
+        bool isAds = (GetAsyncKeyState(0x02) & 0x8000) != 0;
+        if (isAds)
+        {
+            ulong live = LiveFovBase(off);
+            if (live != 0 && _memory.Float(live + 0x38) is { } curScale and >= 0.25f and <= 1.2f)
+            {
+                float hipScale = _fovScaleBackup > 0.4f ? _fovScaleBackup : Math.Clamp(vFovDeg / 90f, 0.65f, 1.75f);
+                float ratio = curScale / hipScale;
+                if (ratio is >= 0.25f and <= 1.0f)
+                    zoomScale = ratio;
+            }
+        }
+
+        float tanHalfV = MathF.Tan(vFovDeg * 0.5f * (MathF.PI / 180f)) * zoomScale;
+        float aspect = _aspectRatio is >= 1.1f and <= 3.6f ? _aspectRatio : 1.7778f;
+        return (tanHalfV * aspect, tanHalfV);
+    }
+
+    private (float fx, float fy) GetFastRenderFovTangents()
+    {
+        float vFovDeg = _lastResolvedFovDeg is >= 50f and <= 160f
+            ? _lastResolvedFovDeg
+            : (_settingsManager.CurrentSettings.Camera.CameraFov is >= 50 and <= 160
+                ? (float)_settingsManager.CurrentSettings.Camera.CameraFov
+                : 60f);
+
+        float zoomScale = 1.0f;
+        bool isAds = (GetAsyncKeyState(0x02) & 0x8000) != 0;
+        ulong live = Volatile.Read(ref _cachedLiveFovBase);
+        if (isAds && live != 0 && _memory.Float(live + 0x38) is { } curScale and >= 0.25f and <= 1.2f)
+        {
+            float hipScale = _fovScaleBackup > 0.4f ? _fovScaleBackup : Math.Clamp(vFovDeg / 90f, 0.65f, 1.75f);
+            float ratio = curScale / hipScale;
+            if (ratio is >= 0.25f and <= 1.0f)
+                zoomScale = ratio;
+        }
+
+        float tanHalfV = MathF.Tan(vFovDeg * 0.5f * (MathF.PI / 180f)) * zoomScale;
+        float aspect = _aspectRatio is >= 1.1f and <= 3.6f ? _aspectRatio : 1.7778f;
+        return (tanHalfV * aspect, tanHalfV);
+    }
+
+    /// <summary>
+    /// Leest direct op het moment van renderen (op de UI-thread) alleen de 64 bytes van de actieve camera-matrix uit.
+    /// Voorkomt dat ESP meebeweegt / achterloopt bij snelle muisbewegingen.
+    /// </summary>
+    public CameraData GetLiveCameraForRender()
+    {
+        ulong camObj = Volatile.Read(ref _cachedCamObj);
+        uint camOff = Volatile.Read(ref _cachedCamOff);
+        if (camObj == 0 || !_memory.IsAttached)
+            return default;
+
+        if (!_memory.ReadInto(camObj + camOff, _renderCamBuf, 0x40))
+            return default;
+
+        Vector3 r = ReadVec3FromBuf(_renderCamBuf, 0x00);
+        Vector3 u = ReadVec3FromBuf(_renderCamBuf, 0x10);
+        Vector3 f = ReadVec3FromBuf(_renderCamBuf, 0x20);
+        Vector3 t = ReadVec3FromBuf(_renderCamBuf, 0x30);
+        if (!IsOrthonormalCamera(r, u, f, t))
+            return default;
+
+        var (fx, fy) = GetFastRenderFovTangents();
+        return new CameraData
+        {
+            Right = r,
+            Up = u,
+            Forward = f,
+            Translation = t,
+            FovX = fx,
+            FovY = fy,
+            InvertForward = Vector3.Dot(Vector3.Cross(r, u), f) > 0f,
+            Valid = true
+        };
+    }
+
+    private ulong ResolveProfileCamObj(ResolvedOffsets resOff)
+    {
+        ulong gp = Root(resOff.GameProfile);
+        if (gp == 0) return 0;
+        ulong p1 = _memory.Ptr(gp + 0x78);
+        ulong p2 = p1 == 0 ? 0 : _memory.Ptr(p1 + 0x0);
+        return p2 == 0 ? 0 : _memory.Ptr(p2 + 0x130);
+    }
+
+    private bool TryReadCandidateAt(ulong obj, uint off, string pathLabel, ResolvedOffsets resOff, out CameraData data)
+    {
+        data = default;
+        if (obj == 0) return false;
+        if (_memory.Vec3(obj + off) is not { } r ||
+            _memory.Vec3(obj + off + 0x10) is not { } u ||
+            _memory.Vec3(obj + off + 0x20) is not { } f ||
+            _memory.Vec3(obj + off + 0x30) is not { } t ||
+            !IsOrthonormalCamera(r, u, f, t))
+            return false;
+
+        var (fx, fy) = GetStableFovTangents(resOff);
+        Volatile.Write(ref _cachedCamObj, obj);
+        Volatile.Write(ref _cachedCamOff, off);
+        _cachedCamLabel = $"{pathLabel}+0x{off:X} (Stable FOV)";
+
+        data = new CameraData
+        {
+            Right = r,
+            Up = u,
+            Forward = f,
+            Translation = t,
+            FovX = fx,
+            FovY = fy,
+            InvertForward = Vector3.Dot(Vector3.Cross(r, u), f) > 0f,
+            Valid = true
+        };
+        return true;
+    }
+
+    private bool TryReadCachedCamera(ResolvedOffsets resOff, out CameraData data)
+    {
+        data = default;
+        ulong camObj = Volatile.Read(ref _cachedCamObj);
+        uint camOff = Volatile.Read(ref _cachedCamOff);
+        if (camObj == 0) return false;
+
+        long now = Environment.TickCount64;
+        if (now - _lastCamPtrVerifyMs >= 150)
+        {
+            _lastCamPtrVerifyMs = now;
+            ulong currentGpCam = ResolveProfileCamObj(resOff);
+            if (currentGpCam != 0 && currentGpCam != camObj)
+            {
+                Volatile.Write(ref _cachedCamObj, 0);
+                return false;
+            }
+        }
+
+        if (!_memory.ReadInto(camObj + camOff, _camBuf, 0x40))
+        {
+            Volatile.Write(ref _cachedCamObj, 0);
+            return false;
+        }
+
+        Vector3 r = ReadVec3FromBuf(_camBuf, 0x00);
+        Vector3 u = ReadVec3FromBuf(_camBuf, 0x10);
+        Vector3 f = ReadVec3FromBuf(_camBuf, 0x20);
+        Vector3 t = ReadVec3FromBuf(_camBuf, 0x30);
+        if (!IsOrthonormalCamera(r, u, f, t))
+        {
+            Volatile.Write(ref _cachedCamObj, 0);
+            return false;
+        }
+
+        var (fx, fy) = GetStableFovTangents(resOff);
+        data = new CameraData
+        {
+            Right = r,
+            Up = u,
+            Forward = f,
+            Translation = t,
+            FovX = fx,
+            FovY = fy,
+            InvertForward = Vector3.Dot(Vector3.Cross(r, u), f) > 0f,
+            Valid = true
+        };
+        return true;
+    }
+
+    private bool ScanStructForCamera(ulong obj, string pathLabel, ResolvedOffsets resOff, out CameraData found)
+    {
+        found = default;
+        uint[] knownCamOffsets = { 0x1C0, 0xD0, 0x1A0, 0x210 };
+
+        foreach (uint off in knownCamOffsets)
+        {
+            if (TryReadCandidateAt(obj, off, pathLabel, resOff, out found))
+                return true;
+        }
+
+        return false;
+    }
+
+    private CameraData GetCamera(ResolvedOffsets resOff)
+    {
+        if (ScreenWidth > 0 && ScreenHeight > 0)
+            _aspectRatio = (float)ScreenWidth / ScreenHeight;
+
+        if (TryReadCachedCamera(resOff, out var cached))
+            return cached;
+
+        long now = Environment.TickCount64;
+        if (now - _lastCamScanMs < 200) return default;
+        _lastCamScanMs = now;
+
+        ulong gpCamObj = ResolveProfileCamObj(resOff);
+        if (gpCamObj != 0 && ScanStructForCamera(gpCamObj, "Profile->78->0->130", resOff, out var gpCam))
+            return gpCam;
+
+        ulong cm = Root(resOff.CameraManager);
+        if (cm != 0)
+        {
+            ulong c1 = _memory.Ptr(cm + 0x0);
+            ulong c2 = c1 == 0 ? 0 : _memory.Ptr(c1 + 0x0);
+            if (c2 != 0)
+            {
+                ulong camObj = _memory.Ptr(c2 + 0x20);
+                if (camObj != 0 && ScanStructForCamera(camObj, "CamMgr->0->0->20", resOff, out var cmCam))
+                    return cmCam;
+                if (ScanStructForCamera(c2, "CamMgr->0->0", resOff, out var cmCam2))
+                    return cmCam2;
+            }
+        }
+
+        _cachedCamLabel = "Geen actieve match-camera";
+        return default;
+    }
+
+    public static bool WorldToScreen(Vector3 world, in CameraData cam, int screenW, int screenH, out Vector2 screen)
+    {
+        screen = Vector2.Zero;
+        if (!cam.Valid || cam.Up.Z <= 0.02f || cam.FovX <= 0.01f || cam.FovY <= 0.01f || screenW <= 0 || screenH <= 0)
+            return false;
+
+        Vector3 temp = world - cam.Translation;
+        Vector3 fwd = cam.InvertForward ? -cam.Forward : cam.Forward;
+        float x = Vector3.Dot(temp, cam.Right);
+        float y = Vector3.Dot(temp, cam.Up);
+        float z = Vector3.Dot(temp, fwd);
+
+        if (z < 0.1f) return false;
+
+        float sx = (screenW * 0.5f) * (1f + x / cam.FovX / z);
+        float sy = (screenH * 0.5f) * (1f - y / cam.FovY / z);
+
+        if (float.IsNaN(sx) || float.IsNaN(sy) || float.IsInfinity(sx) || float.IsInfinity(sy))
+            return false;
+
+        screen = new Vector2(sx, sy);
+        return true;
+    }
+
+    public static bool WorldToScreen(CameraData cam, Vector3 worldPos, int screenW, int screenH, out Vector2 screenPos)
+    {
+        if (!WorldToScreen(worldPos, cam, screenW, screenH, out screenPos))
+            return false;
+        return screenPos.X >= -150f && screenPos.X <= screenW + 150f &&
+               screenPos.Y >= -150f && screenPos.Y <= screenH + 150f;
+    }
+
+    // ---------- World Frame & Entities ----------
+    private static bool IsValidPos(Vector3 v) =>
+        v != Vector3.Zero &&
+        !float.IsNaN(v.X) && !float.IsNaN(v.Y) && !float.IsNaN(v.Z) &&
+        !float.IsInfinity(v.X) && !float.IsInfinity(v.Y) && !float.IsInfinity(v.Z) &&
+        v.LengthSquared() > 0.0025f &&
+        Math.Abs(v.X) < 3500f && Math.Abs(v.Y) < 3500f && Math.Abs(v.Z) < 1000f;
+
+    private (GameFrameSnapshot PlayerFrame, List<ProjectedGadget> ProjectedGadgets) ReadWorldFrame(
+        MenuSettings settings,
+        ResolvedOffsets off)
+    {
+        CameraData cam = GetCamera(off);
+        RefreshLocalPlayer(off);
+
+        int localTeam = -1;
+        if (_cachedLocalEnt != 0)
+        {
+            ulong localRep = _memory.Ptr(_cachedLocalEnt + 0xA8);
+            if (localRep != 0)
+                localTeam = _memory.Int(localRep + 0x19E) ?? -1;
+        }
+
+        var entities = new List<EntityRenderSnapshot>(24);
+        var seenPawns = new HashSet<ulong>();
+        int realSkeletons = 0;
+
+        foreach (var (entList, count) in GetAllEntityLists(off))
+        {
+            int n = _memory.ReadPtrArray(entList, _entityPtrBuf, count);
+            for (int i = 0; i < n; i++)
+            {
+                ulong e = _entityPtrBuf[i];
+                if (e == 0 || e == _cachedLocalEnt || e == _cachedLocalPawn) continue;
+
+                ulong p1 = ResolvePawnFromEntity(e, off);
+                ulong obj = off.EntityObject != 0 ? _memory.Ptr(e + off.EntityObject) : 0;
+                ulong pawn = p1 != 0 ? p1 : (obj != 0 ? obj : e);
+                bool isBot = p1 == 0 && obj == 0;
+
+                if (pawn == 0 || pawn == _cachedLocalEnt || pawn == _cachedLocalPawn || !seenPawns.Add(pawn))
+                    continue;
+
+                ulong skel = ResolveSkeleton(pawn, e);
+                Vector3? posHint = null;
+                if (_memory.Vec3(pawn + 0x50) is { } pPos && IsValidPos(pPos))
+                    posHint = pPos;
+                else if (skel != 0 && _memory.Vec3(skel + 0xFD0) is { } sPos && IsValidPos(sPos))
+                    posHint = sPos;
+
+                if (posHint is null) continue;
+
+                float hp = 100f;
+                ulong healthComp = _memory.Ptr(pawn + 0x28);
+                if (healthComp != 0 && _memory.Int(healthComp + 0x148) is { } rawHp)
+                {
+                    if (rawHp <= 0 || rawHp > 250) continue;
+                    hp = rawHp;
+                }
+
+                float dist = 0f;
+                if (cam.Valid)
+                {
+                    dist = Vector3.Distance(cam.Translation, posHint.Value);
+                    if (dist < 0.25f || dist > settings.Esp.MaxEspDistance) continue;
+                }
+
+                int teamId = -1;
+                string playerName = isBot ? $"Terrorist #{i + 1}" : $"Player #{i + 1}";
+                string operatorName = isBot ? "AI" : "OP";
+
+                ulong rep = _memory.Ptr(e + 0xA8);
+                if (rep != 0)
+                {
+                    teamId = _memory.Int(rep + 0x19E) ?? -1;
+
+                    ulong namePtr = _memory.Ptr(rep + 0x1C8);
+                    if (namePtr != 0)
+                    {
+                        string parsedName = ReadAsciiString(namePtr, 32);
+                        if (!string.IsNullOrWhiteSpace(parsedName))
+                            playerName = parsedName;
+                    }
+
+                    byte ctu = _memory.Byte(rep + 0x1A6) ?? 0;
+                    byte opIdx = _memory.Byte(rep + 0x1A7) ?? 0;
+                    if (ctu > 0)
+                        operatorName = MapOperatorName(ctu, opIdx);
+                }
+
+                bool isEnemy = isBot || localTeam == -1 || teamId == -1 || teamId != localTeam;
+                bool visible = !settings.WallCheck.Enabled || CheckPawnVisible(pawn, e, off);
+
+                Vector3 feet = posHint.Value;
+                Vector3 head = feet + new Vector3(0f, 0f, 1.48f);
+                Vector3 neck = feet + new Vector3(0f, 0f, 1.38f);
+                Vector3 chest = feet + new Vector3(0f, 0f, 1.12f);
+                Vector3 spine = feet + new Vector3(0f, 0f, 1.04f);
+                Vector3 pelvis = feet + new Vector3(0f, 0f, 0.90f);
+                Vector3? weaponGrip = null;
+                Vector3? eyeFront = null;
+
+                bool hasRealSkel = false;
+
+                if (skel != 0 && _memory.ReadInto(skel, _skelBuf, _skelBuf.Length))
+                {
+                    Vector3? ReadSkelBone(int boneOff)
+                    {
+                        if (boneOff < 0 || boneOff + 12 > _skelBuf.Length) return null;
+                        Vector3 v = ReadVec3FromBuf(_skelBuf, boneOff);
+                        return IsValidPos(v) && Vector3.DistanceSquared(v, feet) <= 6.25f ? v : null;
+                    }
+
+                    Vector3? bHead = ReadSkelBone(0xF40) ?? ReadSkelBone(0x660);
+                    Vector3? bPelvis = ReadSkelBone(0xFA0);
+                    if (bHead is { } h && bPelvis is { } p && Vector3.Distance(h, p) is >= 0.22f and <= 1.25f)
+                    {
+                        head = h;
+                        pelvis = p;
+                        neck = ReadSkelBone(0xFC0) ?? Vector3.Lerp(head, pelvis, 0.16f);
+                        chest = ReadSkelBone(0xF80) ?? Vector3.Lerp(head, pelvis, 0.55f);
+                        spine = ReadSkelBone(0xF60) ?? Vector3.Lerp(chest, pelvis, 0.50f);
+                        feet = ReadSkelBone(0xFD0) ?? ReadSkelBone(0x6C0) ?? feet;
+                        eyeFront = ReadSkelBone(0x670);
+                        weaponGrip = ReadSkelBone(0x6A0);
+                        hasRealSkel = true;
+                        realSkeletons++;
+                    }
+                }
+
+                Vector3 bodyForward = Vector3.Zero;
+                bool hasValidWeaponHold = false;
+
+                if (weaponGrip is { } wg)
+                {
+                    float gripDist = Vector3.Distance(wg, chest);
+                    if (gripDist is >= 0.08f and <= 0.85f)
+                        hasValidWeaponHold = true;
+
+                    Vector3 fwdHoriz = new Vector3(wg.X - chest.X, wg.Y - chest.Y, 0f);
+                    if (fwdHoriz.LengthSquared() > 0.002f)
+                        bodyForward = Vector3.Normalize(fwdHoriz);
+                }
+
+                if (bodyForward == Vector3.Zero && eyeFront is { } ef)
+                {
+                    Vector3 eyeHoriz = new Vector3(ef.X - head.X, ef.Y - head.Y, 0f);
+                    if (eyeHoriz.LengthSquared() > 0.001f)
+                        bodyForward = Vector3.Normalize(eyeHoriz);
+                }
+
+                Vector3 bodyRight;
+                if (bodyForward != Vector3.Zero)
+                {
+                    bodyRight = new Vector3(-bodyForward.Y, bodyForward.X, 0f);
+                }
+                else
+                {
+                    bodyRight = cam.Valid ? Vector3.Normalize(new Vector3(cam.Right.X, cam.Right.Y, 0f)) : Vector3.UnitX;
+                    if (float.IsNaN(bodyRight.X)) bodyRight = Vector3.UnitX;
+                    bodyForward = new Vector3(bodyRight.Y, -bodyRight.X, 0f);
+                }
+
+                float standHeight = head.Z - feet.Z;
+                float pelvisHeight = pelvis.Z - feet.Z;
+                float heightRatio = Math.Clamp(standHeight / 1.52f, 0.45f, 1.15f);
+
+                Vector3 lSh = chest - bodyRight * 0.18f;
+                Vector3 rSh = chest + bodyRight * 0.18f;
+
+                Vector3 lHa, rHa, lEl, rEl;
+                if (hasValidWeaponHold && weaponGrip is { } grip)
+                {
+                    lHa = grip + bodyForward * 0.09f;
+                    rHa = grip - bodyForward * 0.06f;
+                    lEl = Vector3.Lerp(lSh, lHa, 0.52f) - bodyRight * 0.07f - new Vector3(0, 0, 0.12f * heightRatio);
+                    rEl = Vector3.Lerp(rSh, rHa, 0.52f) + bodyRight * 0.07f - new Vector3(0, 0, 0.12f * heightRatio);
+                }
+                else
+                {
+                    lEl = lSh - bodyRight * 0.05f - new Vector3(0, 0, 0.24f * heightRatio);
+                    rEl = rSh + bodyRight * 0.05f - new Vector3(0, 0, 0.24f * heightRatio);
+                    lHa = lEl + bodyForward * 0.16f - new Vector3(0, 0, 0.10f * heightRatio);
+                    rHa = rEl + bodyForward * 0.16f - new Vector3(0, 0, 0.10f * heightRatio);
+                }
+
+                Vector3 lHip, rHip, lKn, rKn, lFt, rFt;
+                if (standHeight < 0.68f)
+                {
+                    lHip = pelvis - bodyRight * 0.12f;
+                    rHip = pelvis + bodyRight * 0.12f;
+                    lKn = lHip - bodyForward * 0.42f;
+                    rKn = rHip - bodyForward * 0.42f;
+                    lFt = lKn - bodyForward * 0.42f;
+                    rFt = rKn - bodyForward * 0.42f;
+                }
+                else
+                {
+                    float headCrouch = Math.Clamp((1.38f - standHeight) / 0.42f, 0f, 1f);
+                    float pelvisCrouch = Math.Clamp((0.82f - pelvisHeight) / 0.26f, 0f, 1f);
+                    float crouchFactor = Math.Max(headCrouch, pelvisCrouch);
+
+                    float hipHalfW = 0.11f + 0.04f * crouchFactor;
+                    float kneeOutW = 0.11f + 0.13f * crouchFactor;
+                    float kneeFwd = 0.03f + 0.34f * crouchFactor;
+                    float footBack = 0.12f * crouchFactor;
+
+                    lHip = pelvis - bodyRight * hipHalfW;
+                    rHip = pelvis + bodyRight * hipHalfW;
+                    lFt = feet - bodyRight * (hipHalfW + 0.02f) - bodyForward * footBack;
+                    rFt = feet + bodyRight * (hipHalfW + 0.02f) - bodyForward * footBack;
+
+                    lKn = Vector3.Lerp(lHip, lFt, 0.50f) - bodyRight * (kneeOutW - hipHalfW) + bodyForward * kneeFwd;
+                    rKn = Vector3.Lerp(rHip, rFt, 0.50f) + bodyRight * (kneeOutW - hipHalfW) + bodyForward * kneeFwd;
+                }
+
+                var boneSegments3D = new List<(Vector3 A, Vector3 B)>(16)
+                {
+                    (head, neck),
+                    (neck, chest),
+                    (chest, spine),
+                    (spine, pelvis),
+                    (chest, lSh),
+                    (lSh, lEl),
+                    (lEl, lHa),
+                    (chest, rSh),
+                    (rSh, rEl),
+                    (rEl, rHa),
+                    (pelvis, lHip),
+                    (lHip, lKn),
+                    (lKn, lFt),
+                    (pelvis, rHip),
+                    (rHip, rKn),
+                    (rKn, rFt)
+                };
+
+                Vector3 headTop = head + new Vector3(0f, 0f, 0.15f);
+                Vector3[] world3DCorners = Build3DBoxCorners(feet, headTop.Z, 0.36f);
+
+                bool feetVis = WorldToScreen(feet, cam, ScreenWidth, ScreenHeight, out Vector2 sFeet);
+                bool headVis = WorldToScreen(headTop, cam, ScreenWidth, ScreenHeight, out Vector2 sHead);
+                bool onScreen = feetVis && headVis &&
+                                sFeet.X >= -100 && sFeet.X <= ScreenWidth + 100 &&
+                                sFeet.Y >= -100 && sFeet.Y <= ScreenHeight + 100;
+
+                var snap = new EntityRenderSnapshot
+                {
+                    EntityAddress = e,
+                    PawnAddress = pawn,
+                    FeetPosition = feet,
+                    HeadPosition = head,
+                    HeadTopPosition = headTop,
+                    NeckPosition = neck,
+                    ChestPosition = chest,
+                    PelvisPosition = pelvis,
+                    ScreenFeet = sFeet,
+                    ScreenHead = sHead,
+                    IsOnScreen = onScreen,
+                    Health = hp,
+                    IsEnemy = isEnemy,
+                    IsBot = isBot,
+                    IsVisible = visible,
+                    DistanceMeters = dist,
+                    PlayerName = playerName,
+                    OperatorName = operatorName,
+                    HasRealSkeleton = hasRealSkel,
+                    World3DBoxCorners = world3DCorners
+                };
+
+                snap.WorldSkeletonSegments.AddRange(boneSegments3D);
+
+                if (onScreen)
+                {
+                    foreach (var (a, b) in boneSegments3D)
+                    {
+                        if (WorldToScreen(a, cam, ScreenWidth, ScreenHeight, out var sa) &&
+                            WorldToScreen(b, cam, ScreenWidth, ScreenHeight, out var sb))
+                        {
+                            snap.ScreenSkeletonLines.Add((sa, sb));
+                        }
+                    }
+
+                    if (settings.Esp.Boxes3D)
+                        snap.Screen3DBoxCorners = Project3DBox(world3DCorners, cam);
+                }
+
+                entities.Add(snap);
+            }
+        }
+
+        var (legacyGadgets, projectedGadgets) = settings.UtilityEsp.Enabled && cam.Valid
+            ? ReadWorldGadgets(cam, settings.UtilityEsp, off, seenPawns)
+            : (new List<GadgetRenderSnapshot>(), new List<ProjectedGadget>());
+
+        var playerFrame = new GameFrameSnapshot
+        {
+            IsGameAttached = true,
+            IsInMatch = entities.Count > 0,
+            CameraValid = cam.Valid,
+            CameraSource = _cachedCamLabel,
+            BoneScanStatus = string.Empty,
+            Camera = cam,
+            EntityCount = entities.Count,
+            SkeletonsCount = realSkeletons,
+            Entities = entities,
+            Gadgets = legacyGadgets
+        };
+
+        return (playerFrame, projectedGadgets);
+    }
+
+    private static Vector3[] Build3DBoxCorners(Vector3 feet, float topZ, float halfExtent)
+    {
+        float z0 = feet.Z;
+        float z1 = topZ;
+        return
+        [
+            new(feet.X - halfExtent, feet.Y - halfExtent, z0),
+            new(feet.X + halfExtent, feet.Y - halfExtent, z0),
+            new(feet.X + halfExtent, feet.Y + halfExtent, z0),
+            new(feet.X - halfExtent, feet.Y + halfExtent, z0),
+            new(feet.X - halfExtent, feet.Y - halfExtent, z1),
+            new(feet.X + halfExtent, feet.Y - halfExtent, z1),
+            new(feet.X + halfExtent, feet.Y + halfExtent, z1),
+            new(feet.X - halfExtent, feet.Y + halfExtent, z1)
+        ];
+    }
+
+    private Vector2[] Project3DBox(Vector3[] worldCorners, in CameraData cam)
+    {
+        var projected = new Vector2[8];
+        for (int i = 0; i < 8; i++)
+        {
+            if (!WorldToScreen(worldCorners[i], cam, ScreenWidth, ScreenHeight, out projected[i]))
+                return Array.Empty<Vector2>();
+        }
+        return projected;
+    }
+
+    private long _lastGadgetReadMs;
+    private List<GadgetRenderSnapshot> _cachedLegacyGadgets = new();
+    private List<ProjectedGadget> _cachedProjectedGadgets = new();
+
+    private (List<GadgetRenderSnapshot> LegacyGadgets, List<ProjectedGadget> ProjectedGadgets) ReadWorldGadgets(
+        in CameraData cam,
+        UtilityEspSettings utilitySettings,
+        ResolvedOffsets off,
+        HashSet<ulong> playerPawns)
+    {
+        long now = Environment.TickCount64;
+        if (now - _lastGadgetReadMs < 16)
+            return (_cachedLegacyGadgets, _cachedProjectedGadgets);
+        _lastGadgetReadMs = now;
+
+        var legacyList = new List<GadgetRenderSnapshot>();
+        var projectedList = new List<ProjectedGadget>();
+        var seen = new HashSet<ulong>(playerPawns);
+        if (_cachedLocalEnt != 0) seen.Add(_cachedLocalEnt);
+        if (_cachedLocalPawn != 0) seen.Add(_cachedLocalPawn);
+
+        var candidateLists = new List<(ulong list, int count)>(4);
+
+        // 1. Primaire GadgetManager-pool
+        ulong gadgetMgr = Root(off.GadgetManager);
+        if (gadgetMgr != 0)
+        {
+            uint gListOff = off.GadgetList != 0 ? off.GadgetList : 0x40u;
+            uint gCountOff = off.GadgetCount != 0 ? off.GadgetCount : 0x48u;
+            ulong gl = _memory.Ptr(gadgetMgr + gListOff);
+            int gc = ReadMaskedCount(gadgetMgr + gCountOff);
+            if (gl != 0 && gc is >= 1 and <= 256)
+                candidateLists.Add((gl, gc));
+        }
+
+        // 2. NetworkManager gadget-lijst
+        ulong nm = Root(off.NetworkManager);
+        if (nm != 0)
+        {
+            ulong p1 = _memory.Ptr(nm + 0xF0);
+            ulong p2 = p1 == 0 ? 0 : _memory.Ptr(p1 + 0x10);
+            if (p2 != 0)
+            {
+                ulong l = _memory.Ptr(p2 + 0x0);
+                int c = ReadMaskedCount(p2 + 0x8);
+                if (l != 0 && c is >= 1 and <= 256)
+                    candidateLists.Add((l, c));
+            }
+        }
+
+        float maxDist = (float)utilitySettings.UtilityDistance;
+        uint chain1 = off.GadgetTransformChain1 != 0 ? off.GadgetTransformChain1 : 0x20u;
+        uint worldPosOff = off.GadgetWorldPos != 0 ? off.GadgetWorldPos : 0x50u;
+
+        foreach (var (gList, count) in candidateLists)
+        {
+            int n = _memory.ReadPtrArray(gList, _gadgetPtrBuf, count);
+            for (int i = 0; i < n; i++)
+            {
+                ulong obj = _gadgetPtrBuf[i];
+                if (obj == 0 || !seen.Add(obj)) continue;
+
+                ulong maybePawn = ResolvePawnFromEntity(obj, off);
+                if (maybePawn != 0 && playerPawns.Contains(maybePawn)) continue;
+
+                // Sla onbekende objecten over zodat random map-props niet als "GADGET" verschijnen
+                var classified = ClassifyGadgetFull(obj, off);
+                if (classified is null) continue;
+                var (cat, utilCat, label) = classified.Value;
+
+                bool allowed = cat switch
+                {
+                    GadgetCategory.Grenade => utilitySettings.GrenadeIndicators,
+                    GadgetCategory.Smoke => utilitySettings.SmokeIndicators,
+                    GadgetCategory.Flashbang => utilitySettings.FlashbangIndicators,
+                    GadgetCategory.Explosive => utilitySettings.ExplosiveGadgetIndicators,
+                    _ => utilitySettings.DeployableGadgetIndicators
+                };
+                if (!allowed) continue;
+
+                Vector3 pos = ResolveGadgetPosition(obj, chain1, worldPosOff);
+                if (pos == Vector3.Zero) continue;
+
+                float dist = Vector3.Distance(cam.Translation, pos);
+                if (dist < 0.5f || dist > maxDist) continue;
+
+                bool vis = WorldToScreen(pos, cam, ScreenWidth, ScreenHeight, out Vector2 sp);
+                legacyList.Add(new GadgetRenderSnapshot
+                {
+                    Position = pos,
+                    ScreenPosition = sp,
+                    IsOnScreen = vis,
+                    DistanceMeters = dist,
+                    Category = cat,
+                    Label = label
+                });
+
+                if (vis)
+                {
+                    projectedList.Add(new ProjectedGadget(
+                        EntityAddress: (nuint)obj,
+                        DisplayName: label,
+                        Category: utilCat,
+                        WorldPosition: pos,
+                        ScreenPosition: sp,
+                        DistanceMeters: dist,
+                        IsEnemy: true,
+                        IsVisible: true,
+                        IsArmed: true,
+                        RemainingFuseSeconds: 0f));
+                }
+            }
+        }
+
+        _cachedLegacyGadgets = legacyList;
+        _cachedProjectedGadgets = projectedList;
+        return (legacyList, projectedList);
+    }
+
+    private Vector3 ResolveGadgetPosition(ulong obj, uint chain1, uint worldPosOff)
+    {
+        // Alleen echte translatie-offsets (0x50 / 0x700), nooit 0x10 of 0x30 (dat zijn rotatie-assen)
+        ulong comp = _memory.Ptr(obj + chain1);
+        if (comp != 0)
+        {
+            if (_memory.Vec3(comp + worldPosOff) is { } v1 && IsValidPos(v1))
+                return v1;
+            if (worldPosOff != 0x50u && _memory.Vec3(comp + 0x50u) is { } v2 && IsValidPos(v2))
+                return v2;
+        }
+
+        if (_memory.Vec3(obj + 0x700u) is { } vDirect && IsValidPos(vDirect))
+            return vDirect;
+
+        return Vector3.Zero;
+    }
+
+    private (GadgetCategory Cat, UtilityCategory UtilCat, string Label)? ClassifyGadgetFull(ulong obj, ResolvedOffsets off)
+    {
+        uint hashOff = off.GadgetTypeHash != 0 ? off.GadgetTypeHash : 0x88u;
+        if (_memory.Int(obj + hashOff) is { } rawHash && rawHash != 0)
+        {
+            uint uHash = (uint)rawHash;
+            var info = GadgetClassificationCatalog.Resolve(uHash);
+            if (!info.DisplayName.StartsWith("Utility 0x", StringComparison.Ordinal))
+            {
+                GadgetCategory mapped = info.Category switch
+                {
+                    UtilityCategory.Grenade => GadgetCategory.Grenade,
+                    UtilityCategory.Smoke => GadgetCategory.Smoke,
+                    UtilityCategory.Flashbang => GadgetCategory.Flashbang,
+                    UtilityCategory.ExplosiveGadget => GadgetCategory.Explosive,
+                    _ => GadgetCategory.DeployableCam
+                };
+                return (mapped, info.Category, info.DisplayName.ToUpperInvariant());
+            }
+        }
+
+        foreach (uint nameOff in new uint[] { 0x10, 0x18, 0x30, 0xA8 })
+        {
+            ulong strPtr = _memory.Ptr(obj + nameOff);
+            if (strPtr == 0) continue;
+            string s = ReadAsciiString(strPtr, 32);
+            if (string.IsNullOrWhiteSpace(s)) continue;
+
+            if (s.Contains("Frag", StringComparison.OrdinalIgnoreCase) || s.Contains("Grenade", StringComparison.OrdinalIgnoreCase))
+                return (GadgetCategory.Grenade, UtilityCategory.Grenade, "FRAG");
+            if (s.Contains("Smoke", StringComparison.OrdinalIgnoreCase) || s.Contains("Gas", StringComparison.OrdinalIgnoreCase))
+                return (GadgetCategory.Smoke, UtilityCategory.Smoke, "SMOKE");
+            if (s.Contains("Flash", StringComparison.OrdinalIgnoreCase) || s.Contains("Stun", StringComparison.OrdinalIgnoreCase) || s.Contains("Candela", StringComparison.OrdinalIgnoreCase))
+                return (GadgetCategory.Flashbang, UtilityCategory.Flashbang, "FLASH");
+            if (s.Contains("C4", StringComparison.OrdinalIgnoreCase) || s.Contains("Nitro", StringComparison.OrdinalIgnoreCase) ||
+                s.Contains("Breach", StringComparison.OrdinalIgnoreCase) || s.Contains("Claymore", StringComparison.OrdinalIgnoreCase) ||
+                s.Contains("Kapkan", StringComparison.OrdinalIgnoreCase) || s.Contains("Cluster", StringComparison.OrdinalIgnoreCase))
+                return (GadgetCategory.Explosive, UtilityCategory.ExplosiveGadget, "EXPLOSIVE");
+            if (s.Contains("Drone", StringComparison.OrdinalIgnoreCase))
+                return (GadgetCategory.DeployableCam, UtilityCategory.DeployableGadget, "DRONE");
+            if (s.Contains("Cam", StringComparison.OrdinalIgnoreCase) || s.Contains("Valk", StringComparison.OrdinalIgnoreCase))
+                return (GadgetCategory.DeployableCam, UtilityCategory.DeployableGadget, "CAMERA");
+        }
+
+        return null;
+    }
+
+    private GadgetCategory ClassifyGadget(ulong obj)
+    {
+        foreach (uint nameOff in new uint[] { 0x10, 0x18, 0x30 })
+        {
+            ulong strPtr = _memory.Ptr(obj + nameOff);
+            if (strPtr == 0) continue;
+            string s = _memory.ReadAsciiString(strPtr, 24);
+            if (s.Contains("Frag", StringComparison.OrdinalIgnoreCase) || s.Contains("Grenade", StringComparison.OrdinalIgnoreCase))
+                return GadgetCategory.Grenade;
+            if (s.Contains("Smoke", StringComparison.OrdinalIgnoreCase))
+                return GadgetCategory.Smoke;
+            if (s.Contains("Flash", StringComparison.OrdinalIgnoreCase) || s.Contains("Stun", StringComparison.OrdinalIgnoreCase))
+                return GadgetCategory.Flashbang;
+            if (s.Contains("C4", StringComparison.OrdinalIgnoreCase) || s.Contains("Nitro", StringComparison.OrdinalIgnoreCase) || s.Contains("Breach", StringComparison.OrdinalIgnoreCase))
+                return GadgetCategory.Explosive;
+        }
+        return GadgetCategory.DeployableCam;
+    }
+
+    private string ReadAsciiString(ulong address, int maxLength)
+    {
+        byte[]? bytes = _memory.ReadBytes(address, maxLength);
+        if (bytes is null)
+            return string.Empty;
+
+        int end = 0;
+        while (end < bytes.Length && bytes[end] >= 0x20 && bytes[end] <= 0x7E)
+            end++;
+
+        return end > 0 ? Encoding.ASCII.GetString(bytes, 0, end) : string.Empty;
+    }
+
+    private static string MapOperatorName(byte ctu, byte op) => (ctu, op) switch
+    {
+        (1, 1) => "SMOKE",
+        (1, 2) => "MUTE",
+        (1, 3) => "SLEDGE",
+        (1, 4) => "THATCHER",
+        (2, 1) => "CASTLE",
+        (2, 2) => "ASH",
+        (2, 3) => "PULSE",
+        (2, 4) => "THERMITE",
+        (3, 1) => "DOC",
+        (3, 2) => "ROOK",
+        (3, 3) => "TWITCH",
+        (3, 4) => "MONTAGNE",
+        (4, 1) => "GLAZ",
+        (4, 2) => "FUZE",
+        (4, 3) => "KAPKAN",
+        (4, 4) => "TACHANKA",
+        (5, 1) => "BLITZ",
+        (5, 2) => "IQ",
+        (5, 3) => "JAGER",
+        (5, 4) => "BANDIT",
+        (6, 1) => "BUCK",
+        (6, 2) => "FROST",
+        (7, 1) => "BLACKBEARD",
+        (7, 2) => "VALKYRIE",
+        (8, 1) => "CAPITAO",
+        (8, 2) => "CAVEIRA",
+        (9, 1) => "HIBANA",
+        (9, 2) => "ECHO",
+        (10, 1) => "JACKAL",
+        (10, 2) => "MIRA",
+        (11, 1) => "YING",
+        (11, 2) => "LESION",
+        (12, 1) => "ZOFIA",
+        (12, 2) => "ELA",
+        (13, 1) => "DOKKAEBI",
+        (13, 2) => "VIGIL",
+        (14, 1) => "LION",
+        (14, 2) => "FINKA",
+        (15, 1) => "MAESTRO",
+        (15, 2) => "ALIBI",
+        (16, 1) => "MAVERICK",
+        (16, 2) => "CLASH",
+        (17, 1) => "NOMAD",
+        (17, 2) => "KAID",
+        (18, 1) => "GRIDLOCK",
+        (18, 2) => "MOZZIE",
+        (19, 1) => "NOKK",
+        (19, 2) => "WARDEN",
+        (20, 1) => "AMARU",
+        (20, 2) => "GOYO",
+        _ => ctu > 0 ? $"OP {ctu}-{op}" : "OPERATOR"
+    };
+
+    public void Dispose()
+    {
+        Stop();
+        _memory.Dispose();
+    }
+}

@@ -1,0 +1,46 @@
+<UserControl x:Class="SiegeThrowback.Views.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{StaticResource BgPrimaryBrush}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20">
+            <TextBlock Text="CONFIGURATION PROFILE MANAGER" FontSize="20" FontWeight="Bold" Margin="0,0,0,14" />
+
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="PROFILES &amp; JSON STORAGE" Style="{StaticResource SectionTitleStyle}" />
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="240" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <ListBox x:Name="ProfilesList"
+                                 Height="220"
+                                 Background="{StaticResource BgControlBrush}"
+                                 Foreground="{StaticResource TextPrimaryBrush}"
+                                 BorderBrush="{StaticResource BorderSubtleBrush}"
+                                 SelectionChanged="ProfilesList_SelectionChanged" />
+
+                        <StackPanel Grid.Column="1" Margin="14,0,0,0">
+                            <TextBlock Text="Profile Name" Foreground="{StaticResource TextSecondaryBrush}" />
+                            <TextBox x:Name="ProfileNameBox" Margin="0,4,0,10" />
+
+                            <WrapPanel>
+                                <Button Content="Create New" Style="{StaticResource AccentButtonStyle}" Margin="0,0,6,6" Click="Create_Click" />
+                                <Button Content="Save Active" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,6" Click="Save_Click" />
+                                <Button Content="Load Selected" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,6" Click="Load_Click" />
+                                <Button Content="Rename" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,6" Click="Rename_Click" />
+                                <Button Content="Duplicate" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,6" Click="Duplicate_Click" />
+                                <Button Content="Delete" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,6" Click="Delete_Click" />
+                                <Button Content="Reset Defaults" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,6" Click="Reset_Click" />
+                                <Button Content="Import JSON" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,6" Click="Import_Click" />
+                                <Button Content="Export JSON" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,6" Click="Export_Click" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

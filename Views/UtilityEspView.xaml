@@ -1,0 +1,41 @@
+<UserControl x:Class="SiegeThrowback.Views.UtilityEspView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SiegeThrowback.Views.Controls"
+             Background="{StaticResource BgPrimaryBrush}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20">
+            <TextBlock Text="UTILITY &amp; GADGET ESP" FontSize="20" FontWeight="Bold" Margin="0,0,0,14" />
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="UTILITY INDICATORS" Style="{StaticResource SectionTitleStyle}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Enable Utility ESP" IsChecked="{Binding Enabled}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Grenade Indicators" IsChecked="{Binding GrenadeIndicators}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Smoke Indicators" IsChecked="{Binding SmokeIndicators}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Flashbang Indicators" IsChecked="{Binding FlashbangIndicators}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Explosive Gadget Indicators (C4 / Claymore / Breaches)" IsChecked="{Binding ExplosiveGadgetIndicators}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Deployable Gadget Indicators (Cameras / Traps / Jammer)" IsChecked="{Binding DeployableGadgetIndicators}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Utility Labels" IsChecked="{Binding UtilityLabels}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Utility Visibility Check" IsChecked="{Binding UtilityVisibility}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <TextBlock Text="Utility Render Distance (m): " />
+                        <TextBlock Text="{Binding UtilityDistance}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="10" Maximum="200" Value="{Binding UtilityDistance}" />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="UTILITY COLORS" Style="{StaticResource SectionTitleStyle}" />
+                    <controls:ColorPickerControl DataContext="{Binding GrenadeColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding SmokeColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding FlashbangColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding ExplosiveGadgetColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding DeployableGadgetColor}" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

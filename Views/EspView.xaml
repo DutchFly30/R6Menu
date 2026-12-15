@@ -1,0 +1,107 @@
+<UserControl x:Class="SiegeThrowback.Views.EspView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SiegeThrowback.Views.Controls"
+             Background="{StaticResource BgPrimaryBrush}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20">
+            <TextBlock Text="ESP, TEAMCHECK &amp; WALLCHECK" FontSize="20" FontWeight="Bold" Margin="0,0,0,14" />
+
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="PLAYER ESP ELEMENTS" Style="{StaticResource SectionTitleStyle}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Enable ESP" IsChecked="{Binding Esp.Enabled}" />
+                    <UniformGrid Columns="2" Margin="0,6">
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="2D Boxes" IsChecked="{Binding Esp.Boxes2D}" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="3D Boxes" IsChecked="{Binding Esp.Boxes3D}" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Corner Boxes" IsChecked="{Binding Esp.CornerBoxes}" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Skeleton" IsChecked="{Binding Esp.Skeleton}" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Player Names" IsChecked="{Binding Esp.PlayerNames}" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Operator Names" IsChecked="{Binding Esp.OperatorNames}" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Health Bar" IsChecked="{Binding Esp.HealthBar}" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Health Text" IsChecked="{Binding Esp.HealthText}" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Distance" IsChecked="{Binding Esp.Distance}" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Snaplines" IsChecked="{Binding Esp.Snaplines}" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Head Indicators" IsChecked="{Binding Esp.HeadIndicators}" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Visibility Colors" IsChecked="{Binding Esp.UseVisibilityColors}" />
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Team Colors" IsChecked="{Binding Esp.UseTeamColors}" />
+                    </UniformGrid>
+
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="Box Thickness: " />
+                        <TextBlock Text="{Binding Esp.BoxThickness}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0.5" Maximum="5.0" Value="{Binding Esp.BoxThickness}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="Skeleton Thickness: " />
+                        <TextBlock Text="{Binding Esp.SkeletonThickness}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="0.5" Maximum="5.0" Value="{Binding Esp.SkeletonThickness}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="Maximum ESP Distance (m): " />
+                        <TextBlock Text="{Binding Esp.MaxEspDistance}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="25" Maximum="400" Value="{Binding Esp.MaxEspDistance}" />
+
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="ESP Font Size: " />
+                        <TextBlock Text="{Binding Esp.EspFontSize}" />
+                    </StackPanel>
+                    <Slider Style="{StaticResource SiegeSliderStyle}" Minimum="8" Maximum="24" Value="{Binding Esp.EspFontSize}" />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="INDIVIDUAL ESP ELEMENT COLORS" Style="{StaticResource SectionTitleStyle}" />
+                    <controls:ColorPickerControl DataContext="{Binding Esp.BoxColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding Esp.CornerBoxColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding Esp.SkeletonColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding Esp.PlayerNameColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding Esp.OperatorNameColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding Esp.HealthBarColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding Esp.HealthTextColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding Esp.DistanceColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding Esp.SnaplineColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding Esp.HeadIndicatorColor}" />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="TEAMCHECK SETTINGS" Style="{StaticResource SectionTitleStyle}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Enable Teamcheck" IsChecked="{Binding TeamCheck.Enabled}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Friendly Filter" IsChecked="{Binding TeamCheck.FriendlyFilter}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Enemy Filter" IsChecked="{Binding TeamCheck.EnemyFilter}" />
+                    <TextBlock Text="Team Identification" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,6,0,2" />
+                    <ComboBox SelectedValuePath="Content" SelectedValue="{Binding TeamCheck.TeamIdentificationMode}">
+                        <ComboBoxItem Content="Game Team ID" />
+                        <ComboBoxItem Content="Attacker / Defender Side" />
+                        <ComboBoxItem Content="Squad Roster" />
+                    </ComboBox>
+                    <controls:ColorPickerControl DataContext="{Binding TeamCheck.TeamColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding TeamCheck.EnemyColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding TeamCheck.FriendlyColor}" />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource SectionCardStyle}">
+                <StackPanel>
+                    <TextBlock Text="WALLCHECK / VISIBILITY FILTER" Style="{StaticResource SectionTitleStyle}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Enable Visibility Filter" IsChecked="{Binding WallCheck.Enabled}" />
+                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Visibility Indicator" IsChecked="{Binding WallCheck.VisibilityIndicator}" />
+                    <TextBlock Text="Visibility Status Mode" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,6,0,2" />
+                    <ComboBox SelectedValuePath="Content" SelectedValue="{Binding WallCheck.VisibilityStatusMode}">
+                        <ComboBoxItem Content="Ray / Spotted State" />
+                        <ComboBoxItem Content="Line-of-Sight Check" />
+                        <ComboBoxItem Content="Hybrid Check" />
+                    </ComboBox>
+                    <controls:ColorPickerControl DataContext="{Binding WallCheck.VisibleTargetColor}" />
+                    <controls:ColorPickerControl DataContext="{Binding WallCheck.OccludedTargetColor}" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
