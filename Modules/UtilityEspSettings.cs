@@ -13,6 +13,7 @@ public sealed class UtilityEspSettings : ObservableObject
     private double _utilityDistance = 75.0;
     private bool _utilityLabels = true;
     private bool _utilityVisibility = true;
+    private bool _debugGadgetScanner;
 
     public bool Enabled { get => _enabled; set => SetField(ref _enabled, value); }
     public bool GrenadeIndicators { get => _grenadeIndicators; set => SetField(ref _grenadeIndicators, value); }
@@ -23,19 +24,13 @@ public sealed class UtilityEspSettings : ObservableObject
     public double UtilityDistance { get => _utilityDistance; set => SetField(ref _utilityDistance, value); }
     public bool UtilityLabels { get => _utilityLabels; set => SetField(ref _utilityLabels, value); }
     public bool UtilityVisibility { get => _utilityVisibility; set => SetField(ref _utilityVisibility, value); }
+    public bool DebugGadgetScanner { get => _debugGadgetScanner; set => SetField(ref _debugGadgetScanner, value); }
 
     public ColorSettings GrenadeColor { get; set; } = new("Grenade Color", 255, 87, 34, 255);
     public ColorSettings SmokeColor { get; set; } = new("Smoke Color", 176, 190, 197, 230);
     public ColorSettings FlashbangColor { get; set; } = new("Flashbang Color", 255, 235, 59, 255);
     public ColorSettings ExplosiveGadgetColor { get; set; } = new("Explosive Gadget Color", 217, 38, 56, 255);
     public ColorSettings DeployableGadgetColor { get; set; } = new("Deployable Gadget Color", 56, 189, 248, 255);
-
-    // Voeg veld en property toe aan UtilityEspSettings:
-    private bool _debugGadgetScanner;
-    public bool DebugGadgetScanner { get => _debugGadgetScanner; set => SetField(ref _debugGadgetScanner, value); }
-
-    // Voeg in ResetToDefaults() toe:
-    DebugGadgetScanner = false;
 
     public void ResetToDefaults()
     {
@@ -48,6 +43,7 @@ public sealed class UtilityEspSettings : ObservableObject
         UtilityDistance = 75.0;
         UtilityLabels = true;
         UtilityVisibility = true;
+        DebugGadgetScanner = false;
 
         GrenadeColor.SetRgba(255, 87, 34, 255);
         SmokeColor.SetRgba(176, 190, 197, 230);

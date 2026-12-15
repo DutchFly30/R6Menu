@@ -99,7 +99,6 @@ public sealed class GadgetEspRenderer
                 continue;
             }
 
-            // Normale Utility ESP rendering
             ColorSettings colorSetting = GetCategoryColor(gadget.Category, utility);
             byte effectiveAlpha = gadget.IsVisible
                 ? colorSetting.A
@@ -297,13 +296,20 @@ public sealed class GadgetEspRenderer
         dc.DrawText(metaText, metaPos);
     }
 
-    private static void DrawTelemetryBadge(DrawingContext dc, RenderFrameSnapshot snapshot, double scale, double pixelsPerDip)
+    private static void DrawTelemetryBadge(
+        DrawingContext dc,
+        RenderFrameSnapshot snapshot,
+        double scale,
+        double pixelsPerDip,
+        bool debugMode)
     {
         string mode = snapshot.IsLiveProcessAttached ? "LIVE PROCESS" : "OFFLINE PREVIEW";
-        string text = $"SiegeThrowback Utility ESP  |  {mode}  |  {snapshot.Gadgets.Count} items  |  {snapshot.EngineTickFps:0} Hz";
-        var formatted = CreateFormattedText(text, 11.5 * scale, Brushes.WhiteSmoke, pixelsPerDip);
+        string debugTag = debugMode ? "  |  GADGET DEBUG" : string.Empty;
+        string text = $"SiegeThrowback Utility ESP  |  {mode}{debugTag}  |  {snapshot.Gadgets.Count} items  |  {snapshot.EngineTickFps:0} Hz";
+        double topY = debugMode ? 68.0 : 40.0;
 
-        Rect pill = new(16.0, 16.0, formatted.Width + 16.0, formatted.Height + 8.0);
+        var formatted = CreateFormattedText(text, 11.5 * scale, Brushes.WhiteSmoke, pixelsPerDip);
+        Rect pill = new(16.0, topY, formatted.Width + 16.0, formatted.Height + 8.0);
         dc.DrawRoundedRectangle(TagBackgroundBrush, null, pill, 4.0, 4.0);
         dc.DrawText(formatted, new Point(pill.Left + 8.0, pill.Top + 4.0));
     }

@@ -32,6 +32,7 @@ public sealed class PlayerEspRenderer
 		CameraData? liveCamera = null)
 	{
 		double scale = Math.Clamp(settings.Misc.InterfaceScaling, 0.75, 2.0);
+		CameraData cam = liveCamera is { Valid: true } lc ? lc : frame.Camera;
 
 		if (settings.Misc.CustomCrosshair)
 		{
@@ -40,7 +41,9 @@ public sealed class PlayerEspRenderer
 
 		if (frame.IsGameAttached && !string.IsNullOrWhiteSpace(frame.CameraSource))
 		{
-			var camHud = CreateHudText(frame.CameraSource, 11.5 * scale,
+			var camHud = CreateHudText(
+				frame.CameraSource,
+				11.5 * scale,
 				cam.Valid ? GetCachedBrush(Color.FromRgb(110, 231, 183)) : GetCachedBrush(Color.FromRgb(251, 191, 36)),
 				pixelsPerDip);
 			Rect camPill = new(16.0, 14.0, camHud.Width + 14.0, camHud.Height + 6.0);
@@ -51,7 +54,6 @@ public sealed class PlayerEspRenderer
 		var esp = settings.Esp;
 		if (!esp.Enabled) return;
 
-		CameraData cam = liveCamera is { Valid: true } lc ? lc : frame.Camera;
 		int screenW = (int)Math.Round(viewportWidth);
 		int screenH = (int)Math.Round(viewportHeight);
 
@@ -92,7 +94,6 @@ public sealed class PlayerEspRenderer
 				bool feetVis = GameEngine.WorldToScreen(ent.FeetPosition, cam, screenW, screenH, out Vector2 liveFeet);
 				bool topVis = GameEngine.WorldToScreen(headTopWorld, cam, screenW, screenH, out Vector2 liveTop);
 
-				// Teken ook als alleen hoofd of voeten in beeld zijn (voorkomt verdwijnen van dichtbij)
 				if (!feetVis && !topVis) continue;
 				if (!feetVis) liveFeet = new Vector2(liveTop.X, screenH + 20f);
 				if (!topVis) liveTop = new Vector2(liveFeet.X, -20f);
@@ -233,6 +234,9 @@ public sealed class PlayerEspRenderer
 			}
 		}
 	}
+
+	private static FormattedText CreateHudText(string text, double size, Brush brush, double pixelsPerDip) =>
+		new(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, HudTypeface, size, brush, pixelsPerDip);
 
 	private static void DrawHeadHitboxIndicator(
 		DrawingContext dc,

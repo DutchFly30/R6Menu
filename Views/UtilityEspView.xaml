@@ -17,7 +17,6 @@
                     <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Deployable Gadget Indicators (Cameras / Traps / Jammer)" IsChecked="{Binding DeployableGadgetIndicators}" />
                     <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Utility Labels" IsChecked="{Binding UtilityLabels}" />
                     <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Utility Visibility Check" IsChecked="{Binding UtilityVisibility}" />
-                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Utility Visibility Check" IsChecked="{Binding UtilityVisibility}" />
                     <CheckBox Style="{StaticResource ToggleSwitchStyle}" Content="Debug Gadget Scanner (Toon pointers, offsets &amp; hashes)" IsChecked="{Binding DebugGadgetScanner}" />
 
                     <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
