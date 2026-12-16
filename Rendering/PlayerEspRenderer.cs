@@ -15,8 +15,10 @@ public sealed class PlayerEspRenderer
 		FontStyles.Normal,
 		FontWeights.SemiBold,
 		FontStretches.Normal);
+    int projectedPlayers = 0;
+    int culledPlayers = 0;
 
-	private static readonly Dictionary<uint, SolidColorBrush> BrushCache = new();
+    private static readonly Dictionary<uint, SolidColorBrush> BrushCache = new();
 	private static readonly Dictionary<(uint ColorKey, int ThicknessKey), Pen> PenCache = new();
 
 	private static readonly Brush ShadowBrush = GetCachedBrush(Color.FromArgb(220, 8, 10, 14));
@@ -39,19 +41,23 @@ public sealed class PlayerEspRenderer
 			DrawCrosshair(dc, settings.Misc, viewportWidth, viewportHeight, scale);
 		}
 
-		if (frame.IsGameAttached && !string.IsNullOrWhiteSpace(frame.CameraSource))
-		{
-			var camHud = CreateHudText(
-				frame.CameraSource,
-				11.5 * scale,
-				cam.Valid ? GetCachedBrush(Color.FromRgb(110, 231, 183)) : GetCachedBrush(Color.FromRgb(251, 191, 36)),
-				pixelsPerDip);
-			Rect camPill = new(16.0, 14.0, camHud.Width + 14.0, camHud.Height + 6.0);
-			dc.DrawRoundedRectangle(GetCachedBrush(Color.FromArgb(180, 12, 14, 20)), null, camPill, 4.0, 4.0);
-			dc.DrawText(camHud, new Point(camPill.Left + 7.0, camPill.Top + 3.0));
-		}
+        if (frame.IsGameAttached && !string.IsNullOrWhiteSpace(frame.CameraSource))
+        {
+            double vFovDeg = cam.Valid ? Math.Atan(cam.FovY) * 2.0 * (180.0 / Math.PI) : 0.0;
+            double aspect = screenH > 0 ? (double)screenW / screenH : 0.0;
+            string diagText = $"{frame.CameraSource} | Res: {screenW}x{screenH} ({aspect:F2}) | vFOV: {vFovDeg:F1}° | Players: {projectedPlayers}/{frame.Entities.Count} (culled {culledPlayers})";
 
-		var esp = settings.Esp;
+            var camHud = CreateHudText(
+                diagText,
+                11.5 * scale,
+                cam.Valid ? GetCachedBrush(Color.FromRgb(110, 231, 183)) : GetCachedBrush(Color.FromRgb(251, 191, 36)),
+                pixelsPerDip);
+            Rect camPill = new(16.0, 14.0, camHud.Width + 14.0, camHud.Height + 6.0);
+            dc.DrawRoundedRectangle(GetCachedBrush(Color.FromArgb(180, 12, 14, 20)), null, camPill, 4.0, 4.0);
+            dc.DrawText(camHud, new Point(camPill.Left + 7.0, camPill.Top + 3.0));
+        }
+
+        var esp = settings.Esp;
 		if (!esp.Enabled) return;
 
 		int screenW = (int)Math.Round(viewportWidth);
@@ -128,14 +134,29 @@ public sealed class PlayerEspRenderer
 			Color baseColor = ResolveEntityColor(ent, esp, settings.TeamCheck, settings.WallCheck);
 			Pen boxPen = GetCachedPen(baseColor, esp.BoxThickness * scale);
 
-			float topY = screenHeadTop.Y - 3f;
-			float bottomY = screenFeet.Y + 3f;
-			float height = Math.Max(16f, bottomY - topY);
-			float width = height * 0.50f;
-			float centerX = (screenHeadTop.X + screenFeet.X) * 0.5f;
-			Rect box = new(centerX - width * 0.5f, topY, width, height);
+            float topY = screenHeadTop.Y;
+            float bottomY = screenFeet.Y;
+            float height = Math.Max(4f, bottomY - topY);
+            float centerX = (screenHeadTop.X + screenFeet.X) * 0.5f;
 
-			if (esp.Snaplines)
+            // Leid breedte af uit daadwerkelijke 3D-schouder-/lichaamsbreedte (0.72m totaal -> ±0.36m)
+            float width = height * 0.48f;
+            if (cam.Valid && ent.PelvisPosition != Vector3.Zero)
+            {
+                Vector3 leftEdgeWorld = ent.PelvisPosition - cam.Right * 0.36f;
+                Vector3 rightEdgeWorld = ent.PelvisPosition + cam.Right * 0.36f;
+                if (WorldToScreenProjector.TryProject(leftEdgeWorld, cam, screenW, screenH, out var sLeft, out _, out _, 400f) &&
+                    WorldToScreenProjector.TryProject(rightEdgeWorld, cam, screenW, screenH, out var sRight, out _, out _, 400f))
+                {
+                    float projectedW = MathF.Abs(sRight.X - sLeft.X);
+                    if (projectedW >= 3f && projectedW <= screenW)
+                        width = projectedW;
+                }
+            }
+
+            Rect box = new(centerX - width * 0.5f, topY, width, height);
+
+            if (esp.Snaplines)
 			{
 				dc.DrawLine(snapPen, screenBottomCenter, new Point(centerX, bottomY));
 			}

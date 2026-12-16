@@ -84,7 +84,7 @@ public sealed class OverlayManager : IDisposable
             _gameEngine.UpdateViewportSize(_overlayWindow.Width, _overlayWindow.Height);
         }
 
-        CameraData liveCamera = _gameEngine.GetLiveCameraForRender();
+        CameraData liveCamera = _gameEngine.GetLiveCameraForRender(_overlayWindow.Width, _overlayWindow.Height);
         _overlayWindow.RenderSnapshot(
             _playerRenderer,
             _gameEngine.CurrentPlayerFrame,

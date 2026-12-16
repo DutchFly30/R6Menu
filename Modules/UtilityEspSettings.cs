@@ -26,6 +26,12 @@ public sealed class UtilityEspSettings : ObservableObject
     public bool UtilityVisibility { get => _utilityVisibility; set => SetField(ref _utilityVisibility, value); }
     public bool DebugGadgetScanner { get => _debugGadgetScanner; set => SetField(ref _debugGadgetScanner, value); }
 
+    private double _markerSize = 1.0;
+    private bool _showConnectorLine = true;
+
+    public double MarkerSize { get => _markerSize; set => SetField(ref _markerSize, value); }
+    public bool ShowConnectorLine { get => _showConnectorLine; set => SetField(ref _showConnectorLine, value); }
+
     public ColorSettings GrenadeColor { get; set; } = new("Grenade Color", 255, 87, 34, 255);
     public ColorSettings SmokeColor { get; set; } = new("Smoke Color", 176, 190, 197, 230);
     public ColorSettings FlashbangColor { get; set; } = new("Flashbang Color", 255, 235, 59, 255);

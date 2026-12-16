@@ -265,33 +265,49 @@ public sealed class GadgetEspRenderer
         double pixelsPerDip,
         Brush accentBrush)
     {
+        string categoryTag = gadget.Category switch
+        {
+            UtilityCategory.Grenade => "GRENADE",
+            UtilityCategory.Smoke => "SMOKE",
+            UtilityCategory.Flashbang => "FLASH",
+            UtilityCategory.ExplosiveGadget => "EXPLOSIVE",
+            _ when gadget.DisplayName.Contains("DRONE", StringComparison.OrdinalIgnoreCase) => "DRONE",
+            _ when gadget.DisplayName.Contains("CAM", StringComparison.OrdinalIgnoreCase) ||
+                   gadget.DisplayName.Contains("EYE", StringComparison.OrdinalIgnoreCase) => "CAMERA",
+            _ => "SENSOR"
+        };
+
         string fuseSuffix = gadget.RemainingFuseSeconds > 0.05f
-            ? $" [{gadget.RemainingFuseSeconds:0.0}s]"
+            ? $" {gadget.RemainingFuseSeconds:0.0}s"
             : string.Empty;
 
         string teamPrefix = teamCheck.Enabled
-            ? (gadget.IsEnemy ? "[ENM] " : "[ALLY] ")
+            ? (gadget.IsEnemy ? "ENM " : "ALLY ")
             : string.Empty;
 
-        string visSuffix = utility.UtilityVisibility
-            ? (gadget.IsVisible ? " • VIS" : " • OCC")
-            : string.Empty;
+        string badgeText = $"[ {teamPrefix}{categoryTag}{fuseSuffix} ]";
+        string subText = $"{gadget.DisplayName} • {distanceMeters:0.0}m";
 
-        string line1 = $"{teamPrefix}{gadget.DisplayName}{fuseSuffix}";
-        string line2 = $"{distanceMeters:0.0}m{visSuffix}";
-
-        var titleText = CreateFormattedText(line1, fontSize, ShadowBrush, pixelsPerDip);
-        var metaText = CreateFormattedText(line2, fontSize * 0.86, Brushes.WhiteSmoke, pixelsPerDip);
+        var titleText = CreateFormattedText(badgeText, fontSize * 0.92, ShadowBrush, pixelsPerDip);
+        var metaText = CreateFormattedText(subText, fontSize * 0.80, Brushes.WhiteSmoke, pixelsPerDip);
 
         double width = Math.Max(titleText.Width, metaText.Width) + 10.0;
         double height = titleText.Height + metaText.Height + 4.0;
-        double x = center.X - (width * 0.5);
-        double y = center.Y + radius + 5.0;
 
-        dc.DrawRoundedRectangle(TagBackgroundBrush, null, new Rect(x, y, width, height), 3.0, 3.0);
+        // Compact paneel rechtsboven het objectanker met dunne verbindingslijn
+        double panelLeft = utility.ShowConnectorLine ? center.X + radius + 10.0 : center.X - (width * 0.5);
+        double panelTop = utility.ShowConnectorLine ? center.Y - height * 0.5 : center.Y + radius + 4.0;
 
-        Point titlePos = new(center.X - (titleText.Width * 0.5), y + 2.0);
-        Point metaPos = new(center.X - (metaText.Width * 0.5), y + 2.0 + titleText.Height);
+        if (utility.ShowConnectorLine)
+        {
+            var linePen = GetCachedPen(((SolidColorBrush)accentBrush).Color, 1.0, dashed: false);
+            dc.DrawLine(linePen, center, new Point(panelLeft, center.Y));
+        }
+
+        dc.DrawRoundedRectangle(TagBackgroundBrush, null, new Rect(panelLeft, panelTop, width, height), 3.0, 3.0);
+
+        Point titlePos = new(panelLeft + 5.0, panelTop + 2.0);
+        Point metaPos = new(panelLeft + 5.0, panelTop + 2.0 + titleText.Height);
 
         dc.DrawText(titleText, new Point(titlePos.X + 1.0, titlePos.Y + 1.0));
         titleText.SetForegroundBrush(accentBrush);
