@@ -41,6 +41,7 @@ public sealed class GameEngine : IDisposable
     private readonly byte[] _skelBuf = new byte[0x1100];
     private readonly ulong[] _entityPtrBuf = new ulong[128];
     private readonly ulong[] _gadgetPtrBuf = new ulong[512];
+    private readonly byte[] _gadgetStructBuf = new byte[0x160];
     private readonly Dictionary<ulong, GadgetCategory> _gadgetCatCache = new();
     private readonly Dictionary<ulong, ulong> _spottedCompCache = new();
 
@@ -965,37 +966,9 @@ public sealed class GameEngine : IDisposable
 
     public static bool WorldToScreen(Vector3 world, in CameraData cam, int screenW, int screenH, out Vector2 screen) =>
         WorldToScreenProjector.TryProject(world, cam, screenW, screenH, out screen, out _, out _, offscreenMarginPx: 150f);
-    {
-        screen = Vector2.Zero;
-        if (!cam.Valid || cam.Up.Z <= 0.02f || cam.FovX <= 0.01f || cam.FovY <= 0.01f || screenW <= 0 || screenH <= 0)
-            return false;
-
-        Vector3 temp = world - cam.Translation;
-        Vector3 fwd = cam.InvertForward ? -cam.Forward : cam.Forward;
-        float x = Vector3.Dot(temp, cam.Right);
-        float y = Vector3.Dot(temp, cam.Up);
-        float z = Vector3.Dot(temp, fwd);
-
-        if (z < 0.1f) return false;
-
-        float sx = (screenW * 0.5f) * (1f + x / cam.FovX / z);
-        float sy = (screenH * 0.5f) * (1f - y / cam.FovY / z);
-
-        if (float.IsNaN(sx) || float.IsNaN(sy) || float.IsInfinity(sx) || float.IsInfinity(sy))
-            return false;
-
-        screen = new Vector2(sx, sy);
-        return true;
-    }
 
     public static bool WorldToScreen(CameraData cam, Vector3 worldPos, int screenW, int screenH, out Vector2 screenPos) =>
         WorldToScreenProjector.TryProject(worldPos, cam, screenW, screenH, out screenPos, out _, out _, offscreenMarginPx: 0f);
-    {
-        if (!WorldToScreen(worldPos, cam, screenW, screenH, out screenPos))
-            return false;
-        return screenPos.X >= -150f && screenPos.X <= screenW + 150f &&
-               screenPos.Y >= -150f && screenPos.Y <= screenH + 150f;
-    }
 
     // ---------- World Frame & Entities ----------
     private static bool IsValidPos(Vector3 v) =>
@@ -1459,24 +1432,13 @@ public sealed class GameEngine : IDisposable
             }
         }
 
-        // 3. GameManager: scan naast 0x1C8 ook alle andere lijsten (map-camera's / wereld-gadgets)
-        ulong gameMgr = Root(off.GameManager != 0 ? off.GameManager : 0x51CB748u);
-        if (gameMgr != 0)
+        // 3. Alleen gerichte pools (geen blinde GameMgr+0x0..0x3F8 dump van interne engine-pointers)
+        foreach (var (entList, entCount) in GetAllEntityLists(off))
         {
-            for (uint gmListOff = 0x0; gmListOff <= 0x3F8; gmListOff += 0x8)
-            {
-                if (gmListOff == 0x1C8 || gmListOff == off.EntityList) continue;
-                TryProbeContainerSlot(gameMgr, gmListOff, $"GameMgr+0x{gmListOff:X}", isGadgetMgrPool: false);
-            }
+            TryAddPool(entList, entCount, "GameMgr", isGadgetMgrPool: false);
         }
 
-    // 3. Alleen gerichte pools (geen blinde GameMgr+0x0..0x3F8 dump van 473 interne engine-pointers)
-    foreach (var (entList, entCount) in GetAllEntityLists(off))
-    {
-        TryAddPool(entList, entCount, "GameMgr", isGadgetMgrPool: false);
-    }
-
-    float maxDist = (float)utilitySettings.UtilityDistance;
+        float maxDist = (float)utilitySettings.UtilityDistance;
         uint chain1 = off.GadgetTransformChain1 != 0 ? off.GadgetTransformChain1 : 0x20u;
         uint worldPosOff = off.GadgetWorldPos != 0 ? off.GadgetWorldPos : 0x50u;
         uint hashOff = off.GadgetTypeHash != 0 ? off.GadgetTypeHash : 0x88u;
@@ -1508,18 +1470,18 @@ public sealed class GameEngine : IDisposable
                 uint raw8C = (uint)(_memory.Int(obj + 0x8Cu) ?? 0);
                 uint raw94 = (uint)(_memory.Int(obj + stateOff) ?? 0);
 
-            var classified = ClassifyGadgetFull(obj, typeHash, isGadgetMgrPool, utilitySettings.DebugGadgetScanner);
-            if (classified is null) continue;
-            var (cat, utilCat, label, isKnownGadget) = classified.Value;
+                var classified = ClassifyGadgetFull(obj, typeHash, isGadgetMgrPool, utilitySettings.DebugGadgetScanner);
+                if (classified is null) continue;
+                var (cat, utilCat, label, isKnownGadget) = classified.Value;
 
-            if (!TryResolveGadgetPosition(obj, chain1, worldPosOff, out Vector3 pos, out string posChain))
-                continue;
+                if (!TryResolveGadgetPosition(obj, chain1, worldPosOff, out Vector3 pos, out string posChain))
+                    continue;
 
-            // Onbekende kandidaten alleen tonen als ze een echte component-keten (pos=p...) of niet-nul typeHash hebben
-            if (!isKnownGadget && typeHash == 0 && !posChain.StartsWith("pos=p", StringComparison.Ordinal))
-                continue;
+                // Onbekende kandidaten alleen tonen als ze een echte component-keten (pos=p...) of niet-nul typeHash hebben
+                if (!isKnownGadget && typeHash == 0 && !posChain.StartsWith("pos=p", StringComparison.Ordinal))
+                    continue;
 
-            if (!utilitySettings.DebugGadgetScanner)
+                if (!utilitySettings.DebugGadgetScanner)
                 {
                     bool allowed = cat switch
                     {
@@ -1531,9 +1493,6 @@ public sealed class GameEngine : IDisposable
                     };
                     if (!allowed) continue;
                 }
-
-                if (!TryResolveGadgetPosition(obj, chain1, worldPosOff, out Vector3 pos, out string posChain))
-                    continue;
 
                 posCount++;
 
@@ -1601,69 +1560,69 @@ public sealed class GameEngine : IDisposable
         return (legacyList, projectedList);
     }
 
-private static readonly uint[] GadgetCompOffsets = { 0x20u, 0x30u, 0x18u, 0x28u, 0x38u, 0x40u, 0x48u, 0x50u, 0x68u, 0xD8u };
-private static readonly uint[] GadgetPosOffsets = { 0x50u, 0x40u, 0x60u, 0x70u, 0x80u, 0x90u, 0xA0u, 0x100u, 0x110u, 0x120u, 0x130u, 0x140u };
+    private static readonly uint[] GadgetCompOffsets = { 0x20u, 0x30u, 0x18u, 0x28u, 0x38u, 0x40u, 0x48u, 0x50u, 0x68u, 0xD8u };
+    private static readonly uint[] GadgetPosOffsets = { 0x50u, 0x40u, 0x60u, 0x70u, 0x80u, 0x90u, 0xA0u, 0x100u, 0x110u, 0x120u, 0x130u, 0x140u };
 
-private bool TryResolveGadgetPosition(ulong obj, uint chain1, uint worldPosOff, out Vector3 position, out string chainLabel)
-{
-    // 1 enkele bulk-read van de entity-header (0x160 bytes) i.p.v. tientallen losse RPM-calls
-    if (!_memory.ReadInto(obj, _gadgetStructBuf, _gadgetStructBuf.Length))
+    private bool TryResolveGadgetPosition(ulong obj, uint chain1, uint worldPosOff, out Vector3 position, out string chainLabel)
     {
+        // 1 enkele bulk-read van de entity-header (0x160 bytes) i.p.v. tientallen losse RPM-calls
+        if (!_memory.ReadInto(obj, _gadgetStructBuf, _gadgetStructBuf.Length))
+        {
+            position = Vector3.Zero;
+            chainLabel = "pos=none";
+            return false;
+        }
+
+        // Controleer eerst transform-component pointer (meest betrouwbaar voor echte gadgets/drones)
+        uint firstComp = chain1 != 0 ? chain1 : 0x20u;
+        ulong primaryComp = firstComp + 8 <= (uint)_gadgetStructBuf.Length
+            ? BitConverter.ToUInt64(_gadgetStructBuf, (int)firstComp)
+            : 0;
+
+        if (ProcessMemory.IsValidPointer(primaryComp) && _memory.ReadInto(primaryComp, _camBuf, 0x80))
+        {
+            uint[] fastCompPos = { worldPosOff, 0x50u, 0x40u, 0x60u, 0x70u };
+            foreach (uint pOff in fastCompPos.Distinct())
+            {
+                if (pOff + 12 <= 0x80u)
+                {
+                    Vector3 v = ReadVec3FromBuf(_camBuf, (int)pOff);
+                    if (IsValidPos(v))
+                    {
+                        position = v;
+                        chainLabel = $"pos=p{firstComp:X}+{pOff:X}";
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // Fallback: directe positie in al ingelezen _gadgetStructBuf (0 extra syscalls)
+        uint[] fastDirectPos = { worldPosOff, 0x50u, 0x40u, 0x60u, 0x70u, 0x80u, 0x100u, 0x110u, 0x120u, 0x130u, 0x140u };
+        foreach (uint pOff in fastDirectPos.Distinct())
+        {
+            if (pOff + 12 <= (uint)_gadgetStructBuf.Length)
+            {
+                Vector3 vDirect = ReadVec3FromBuf(_gadgetStructBuf, (int)pOff);
+                if (IsValidPos(vDirect))
+                {
+                    position = vDirect;
+                    chainLabel = $"pos=ent+{pOff:X}";
+                    return true;
+                }
+            }
+        }
+
         position = Vector3.Zero;
         chainLabel = "pos=none";
         return false;
     }
 
-    // Controleer eerst transform-component pointer (meest betrouwbaar voor echte gadgets/drones)
-    uint firstComp = chain1 != 0 ? chain1 : 0x20u;
-    ulong primaryComp = firstComp + 8 <= (uint)_gadgetStructBuf.Length
-        ? BitConverter.ToUInt64(_gadgetStructBuf, (int)firstComp)
-        : 0;
-
-    if (ProcessMemory.IsValidPointer(primaryComp) && _memory.ReadInto(primaryComp, _camBuf, 0x80))
-    {
-        uint[] fastCompPos = { worldPosOff, 0x50u, 0x40u, 0x60u, 0x70u };
-        foreach (uint pOff in fastCompPos.Distinct())
-        {
-            if (pOff + 12 <= 0x80u)
-            {
-                Vector3 v = ReadVec3FromBuf(_camBuf, (int)pOff);
-                if (IsValidPos(v))
-                {
-                    position = v;
-                    chainLabel = $"pos=p{firstComp:X}+{pOff:X}";
-                    return true;
-                }
-            }
-        }
-    }
-
-    // Fallback: directe positie in al ingelezen _gadgetStructBuf (0 extra syscalls)
-    uint[] fastDirectPos = { worldPosOff, 0x50u, 0x40u, 0x60u, 0x70u, 0x80u, 0x100u, 0x110u, 0x120u, 0x130u, 0x140u };
-    foreach (uint pOff in fastDirectPos.Distinct())
-    {
-        if (pOff + 12 <= (uint)_gadgetStructBuf.Length)
-        {
-            Vector3 vDirect = ReadVec3FromBuf(_gadgetStructBuf, (int)pOff);
-            if (IsValidPos(vDirect))
-            {
-                position = vDirect;
-                chainLabel = $"pos=ent+{pOff:X}";
-                return true;
-            }
-        }
-    }
-
-    position = Vector3.Zero;
-    chainLabel = "pos=none";
-    return false;
-}
-
-private (GadgetCategory Cat, UtilityCategory UtilCat, string Label, bool IsKnown)? ClassifyGadgetFull(
-        ulong obj,
-        uint uHash,
-        bool isFromGadgetPool,
-        bool includeUnknownCandidates)
+    private (GadgetCategory Cat, UtilityCategory UtilCat, string Label, bool IsKnown)? ClassifyGadgetFull(
+            ulong obj,
+            uint uHash,
+            bool isFromGadgetPool,
+            bool includeUnknownCandidates)
     {
         if (uHash != 0)
         {

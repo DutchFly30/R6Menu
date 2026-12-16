@@ -40,6 +40,7 @@ public sealed class GadgetEspRenderer
         if (!utility.Enabled && !debugMode) return;
 
         double scale = Math.Clamp(settings.Misc.InterfaceScaling, 0.75, 2.0);
+        double markerScale = Math.Clamp(utility.MarkerSize, 0.5, 2.5);
         double fontSize = Math.Clamp(settings.Esp.EspFontSize, 9.0, 22.0) * scale;
 
         bool showDebugHud = (debugMode || (settings.Misc.FpsDisplay && snapshot.Gadgets.Count == 0)) &&
@@ -62,19 +63,14 @@ public sealed class GadgetEspRenderer
                 if (!gadget.IsEnemy && !settings.TeamCheck.FriendlyFilter) continue;
             }
 
-            Vector2 sp = gadget.ScreenPosition;
-            float dist = gadget.DistanceMeters;
-
-            if (cam.Valid && screenW > 0 && screenH > 0 && gadget.WorldPosition != Vector3.Zero)
-            {
-                dist = Vector3.Distance(cam.Translation, gadget.WorldPosition);
-                if (dist < 0.25f || dist > utility.UtilityDistance) continue;
-                if (!GameEngine.WorldToScreen(cam, gadget.WorldPosition, screenW, screenH, out sp)) continue;
-            }
-            else if (dist > utility.UtilityDistance)
-            {
+            if (!cam.Valid || screenW <= 0 || screenH <= 0 || gadget.WorldPosition == Vector3.Zero)
                 continue;
-            }
+
+            float dist = Vector3.Distance(cam.Translation, gadget.WorldPosition);
+            if (dist < 0.25f || dist > utility.UtilityDistance) continue;
+
+            if (!WorldToScreenProjector.TryProject(gadget.WorldPosition, cam, screenW, screenH, out Vector2 sp, out _, out _, offscreenMarginPx: 0f))
+                continue;
 
             Point center = new(sp.X, sp.Y);
 
@@ -86,7 +82,7 @@ public sealed class GadgetEspRenderer
 
                 var markerBrush = GetCachedBrush(markerColor);
                 var markerPen = GetCachedPen(markerColor, 1.8 * scale, dashed: false);
-                double r = 7.5 * scale;
+                double r = 7.5 * scale * markerScale;
 
                 var diamond = BuildPolygon(
                     new Point(center.X, center.Y - r),
@@ -111,8 +107,8 @@ public sealed class GadgetEspRenderer
             var primaryBrush = GetCachedBrush(primaryColor);
             var strokePen = GetCachedPen(primaryColor, 1.75 * scale, dashed: !gadget.IsVisible);
 
-            double distanceFactor = Math.Clamp(1.15 - (dist / Math.Max(15.0, utility.UtilityDistance)) * 0.45, 0.65, 1.15);
-            double radius = 10.5 * scale * distanceFactor;
+            // Compacte, stabiele schermgrootte voor objectmarkers
+            double radius = 8.5 * scale * markerScale;
 
             DrawCategoryGlyph(dc, gadget.Category, center, radius, primaryBrush, strokePen, gadget.RemainingFuseSeconds);
 
@@ -294,7 +290,6 @@ public sealed class GadgetEspRenderer
         double width = Math.Max(titleText.Width, metaText.Width) + 10.0;
         double height = titleText.Height + metaText.Height + 4.0;
 
-        // Compact paneel rechtsboven het objectanker met dunne verbindingslijn
         double panelLeft = utility.ShowConnectorLine ? center.X + radius + 10.0 : center.X - (width * 0.5);
         double panelTop = utility.ShowConnectorLine ? center.Y - height * 0.5 : center.Y + radius + 4.0;
 
